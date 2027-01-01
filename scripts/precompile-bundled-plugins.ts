@@ -220,7 +220,8 @@ function loadEsbuildApi(runtimeDir: string) {
     process.env.ESBUILD_BINARY_PATH = runtimeEsbuild;
   }
   try {
-    const req = createRequire(join(paseoDir, "package.json"));
+    // The daemon's esbuild, which plugin-runtime ships. The repository root has another version.
+    const req = createRequire(join(paseoDir, "packages", "server", "package.json"));
     return req("esbuild") as typeof import("esbuild");
   } finally {
     if (prev === undefined) delete process.env.ESBUILD_BINARY_PATH;

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  bundleServerEntry,
   clientLibraryName,
   findClientEntry,
   nativeServerExecutableName,
@@ -203,5 +204,29 @@ test("precompiles staged server plugins into plugin-runtime/prebuilt with hexu-p
       if (platform === "win32") expect(name.endsWith(".plugin.exe")).toBe(true);
       else expect(name.endsWith(".plugin")).toBe(true);
     }
+  }
+});
+
+test("bundles server plugins with the daemon's esbuild, not the one at the repository root", async () => {
+  const root = fixture();
+  for (const dir of [".", "packages/server"]) {
+    const esbuild = join(root, dir, "node_modules/esbuild");
+    mkdirSync(esbuild, { recursive: true });
+    writeFileSync(join(root, dir, "package.json"), "{}");
+    writeFileSync(join(esbuild, "package.json"), JSON.stringify({ name: "esbuild", main: "index.js" }));
+    writeFileSync(
+      join(esbuild, "index.js"),
+      `exports.build = async () => ({ outputFiles: [{ text: ${JSON.stringify(dir)} }] });`,
+    );
+  }
+  const entry = join(root, "index.server.ts");
+  writeFileSync(entry, "");
+  const previous = process.env.HEXU_PASEO_DIR;
+  process.env.HEXU_PASEO_DIR = root;
+  try {
+    expect(await bundleServerEntry(entry, join(root, "plugin-runtime"))).toBe("packages/server");
+  } finally {
+    if (previous === undefined) delete process.env.HEXU_PASEO_DIR;
+    else process.env.HEXU_PASEO_DIR = previous;
   }
 });
