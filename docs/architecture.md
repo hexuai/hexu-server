@@ -1,19 +1,81 @@
 # Architecture
 
-`hexu-server` turns backend runtimes into single-file portable executables with zero system Node.js dependency.
+Hexu 1.0 puts a standalone Tokio gateway between Hexu clients and the active backend. The gateway owns the client-facing listener and the backend process lifecycle. The backend implements the application protocol and owns sessions, state, and workers.
 
-## Self-extracting launcher (`src/main.rs`)
+## v1.0 transparent forwarding
 
-- Compresses the staged backend bundle (`tar` + `zstd --long=23`) and embeds the archive and 16-hex-char release ID into the Rust launcher via `HEXU_SERVER_PAYLOAD` and `HEXU_SERVER_PAYLOAD_ID`.
-- On first invocation, atomically unpacks into `$HEXU_SERVER_DIR/<id>` (falling back to `$HEXUD_DIR`, `$XDG_DATA_HOME/hexu-server`, or `~/.local/share/hexu-server`) using `renameat_with(RENAME_NOREPLACE)` / `MoveFileW`, then `exec`s the unpacked binary.
-- Supports `--unpack=<dir>` for package managers and `hexu install`.
+```mermaid
+flowchart LR
+    UI["hexu-ui and upstream Paseo UI"] <-->|Loopback TCP| Gateway["hexu-server Tokio gateway"]
+    CLI["hexu CLI"] -->|Starts and manages| Gateway
+    UI <-->|Remote connections| Relay["relay.paseo.sh"]
+    Relay <-->|Paseo E2E channel| Worker["hexu-paseo worker"]
+    Gateway <-->|Private loopback TCP| Worker
+    Gateway --> Boundary["Backend trait"]
+    Boundary --> Adapter["PaseoBackend"]
+    Adapter -->|Supervises| Supervisor["hexu-paseo-daemon"]
+    Supervisor -->|Manages| Worker
+    Worker -->|Backend events| Plugin["Parquet plugin, opt-in"]
+    Plugin -->|NDJSON on stdin| Writer["hexu-parquet"]
+```
 
-## Static Linux builds and `PORF_FFI_LINKED`
+- **Daemon mode.** `hexu-server daemon run` binds the client-facing loopback TCP endpoint, defaulting to `127.0.0.1:6767`. For a different loopback address, set `--listen` or `PASEO_LISTEN`. The gateway forwards to the worker's private ephemeral loopback TCP port. Paseo owns non-loopback and additional listeners, configured Unix sockets or named pipes, and the negotiated local IPC fast path.
+- **Forwarding.** Tokio copies bytes in both directions with `TCP_NODELAY` on both TCP streams and one 64 KiB copy buffer per direction. HTTP and WebSocket use the same forwarding path. The gateway adds no protocol framing or extra application-level buffering.
+- **Process lifecycle.** `PaseoBackend` launches the sibling `hexu-paseo-daemon` supervisor. The gateway handles Unix `SIGTERM` and `SIGINT` as graceful shutdown requests and sends `SIGHUP` to the backend for reload. Non-daemon commands run through the sibling `hexu-paseo` CLI.
+- **Client compatibility.** `hexu-paseo` retains pairing, admission, the `relay.paseo.sh` connection, and Paseo E2E handshake and encryption using `daemon-keypair.json`. Forwarding preserves the existing wire protocol and pairing for `hexu-ui` and upstream Paseo UI.
+- **Recording.** The [Parquet plugin](https://github.com/maci0/hexu/tree/main/plugins/parquet) subscribes to backend events when enabled. It is disabled by default. The Rust [`hexu-parquet` writer](https://github.com/maci0/hexu/tree/main/plugins/parquet/writer) reads backend-agnostic NDJSON on stdin.
 
-- Linux releases compile against musl via Zig 0.17.1 with static `libuv`, `openssl`, `zlib`, `brotli`, `zstd`, and `sqlite3` built from SHA-256-verified sources in `deps/static/sources.sha256`.
-- Because static musl binaries have no `dlopen(3)`, patch `32` routes `node:ffi` lookups through static symbol tables in `deps/static/programs.c` (`libsqlite3`, `libhexu-paseo-pty`) and `deps/static/speech.c` (`libhexu-paseo-sherpa`).
-- `hexu-paseo-transcribe` links dynamically against glibc 2.28+ so system GPU drivers can load at runtime.
+The Rust `Backend` trait defines how the gateway starts, locates, checks, reloads, and stops a backend. A new adapter can serve the same client protocol through the gateway while keeping the CLI, UI, and installer contracts stable.
 
-## Backend separation
+## Self-extracting release
 
-`hexu-server` owns the packaging, Porffor patch set, static libraries, and launcher. Backend TypeScript sources live in their own repositories (starting with `maci0/hexu-paseo`, passed via `HEXU_PASEO_DIR`) and bundled plugins live in `maci0/hexu/plugins` (passed via `HEXU_PLUGINS_DIR`).
+1. The distribution launcher embeds a Zstd-compressed tar archive and a content-derived release ID. The archive contains the Tokio gateway, backend executable and helpers, and bundled plugins.
+2. On first invocation, the launcher extracts and atomically publishes the archive under its release ID. Later invocations reuse that directory. The launcher then runs the unpacked `hexu-server`.
+3. Installers and package managers can extract directly with `--unpack=<dir>`.
+
+The launcher uses `HEXU_SERVER_DIR` when set. Its defaults are `$XDG_DATA_HOME/hexu-server` or `~/.local/share/hexu-server` on Unix and `%LOCALAPPDATA%/hexu-server` on Windows. `HEXUD_DIR` remains a migration fallback.
+
+The server release tag is `hexu-server-v1.0.0`. The bundled backend comes from the `0.23.2-tp` branch of `hexu-paseo`. A server release selects a backend revision independently of the server version.
+
+## Bundle ownership
+
+| Component | Role |
+| --- | --- |
+| `hexu-server-launcher` | Cargo binary distributed as `hexu-server-<os>-<arch>` |
+| `hexu-server` | Unpacked Tokio gateway |
+| `hexu-paseo` | Backend CLI entry point |
+| `hexu-paseo-daemon`, `hexu-paseo-worker` | Backend supervisor and daemon worker |
+| `hexu-paseo-terminal-worker`, `libhexu-paseo-pty` | Terminal isolation and PTY support |
+| `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `libhexu-paseo-sherpa` | Speech processing |
+| `hexu-paseo-plugin-compiler` | Native plugin compiler sidecar |
+| Bundled plugins | First-party extensions from the umbrella repository |
+
+Upstream interop markers (`--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain part of the Paseo compatibility surface.
+
+## Native backend packaging
+
+Linux releases compile the Paseo programs against musl using Zig. The build verifies the static library sources against [the checksum manifest](../deps/static/sources.sha256). [Porffor patch 32](porffor-patches.md) routes native calls through [program](../deps/static/programs.c) and [speech](../deps/static/speech.c) symbol tables, including the PTY and Sherpa libraries. The transcription executable links dynamically against glibc 2.28 or later so it can load system GPU drivers.
+
+See the [Hexu project architecture](https://github.com/maci0/hexu/blob/main/docs/architecture.md) for repository ownership and the [development guide](development.md) for local builds.
+
+## Planned v1.1+ gateway services
+
+The Rust gateway will take over Paseo E2E handshake and encryption termination, pairing, and admission. It will reuse the existing `~/.paseo/daemon-keypair.json` and `server-id` so existing clients can reconnect without pairing again. The private hop to `hexu-paseo` will carry plaintext over access-controlled local IPC. Options include a `0600` Unix socket, a restricted named pipe, or a shared-memory ring.
+
+```mermaid
+flowchart LR
+    Clients["Paired clients"] <-->|Paseo E2E channel| Gateway["hexu-server handshake, admission, and E2E termination"]
+    Clients <-->|Paired relay| Relay["relay.paseo.sh"]
+    Relay <-->|Paseo E2E channel| Gateway
+    Identity["Existing daemon keypair and server ID"] --> Gateway
+    Gateway <--> Bus["Unified event bus and backend routing"]
+    Bus <-->|Private, unencrypted IPC| Paseo["hexu-paseo"]
+    Bus <--> Other["Native Rust backends and alternative harnesses"]
+    Bus -->|Opt-in recording| Recorder["Built-in Parquet sink"]
+    Recorder --> Writer["hexu-parquet"]
+    Bus <--> Services["Native plugins and Hexu services"]
+```
+
+The event bus will route decrypted frames and events across backends. The built-in, opt-in Parquet sink will reuse the Rust writer so each backend can record through the same path without a manual `cargo install` or a TypeScript plugin build. Moving native plugins and Hexu services into the gateway will reduce the maintenance diff in the Paseo fork.
+
+See the [platform roadmap](https://github.com/maci0/hexu/blob/main/docs/roadmap.md) for the release sequence.
