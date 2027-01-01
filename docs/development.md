@@ -42,4 +42,4 @@ make dist PORFFOR_JOBS=$(nproc)
 ## Releases
 
 1. Tag `hexu-server-vX.Y.Z` (or `vX.Y.Z-hexu-N`) and push.
-2. `.github/workflows/release.yml` checks out `maci0/hexu-paseo` and `maci0/hexu` plugins, builds Linux x64 (on `sortie`), Windows x64 (`windows-2025` MSYS2 CLANG64), and optional macOS (`arm64`/`x64`), verifies `SHA256SUMS`, and publishes the GitHub release.
+2. `.github/workflows/release.yml` checks out `maci0/hexu-paseo` and `maci0/hexu` plugins, builds Linux x64 (on `sortie`), Windows x64 (`windows-2025` MSYS2 CLANG64), and optional macOS (`arm64`/`x64`), verifies `SHA256SUMS`, and publishes the GitHub release. Bundled plugins come from the `maci0/hexu` commit in `HEXU_PLUGINS_COMMIT`: raise it in a pull request to ship newer ones.
