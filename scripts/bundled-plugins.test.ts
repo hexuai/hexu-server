@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -107,6 +107,33 @@ describe("bundled plugins standalone build and regressions", () => {
     );
     expect(text).toContain("paseo.providers?.listModels");
     expect(text).toContain("${provider}/${model}");
+  });
+
+  test("stageBundledPlugins includes only declared local images", () => {
+    const root = mkdtempSync(join(tmpdir(), "hexu-stage-media-"));
+    try {
+      const plugin = join(root, "src", "gallery");
+      mkdirSync(join(plugin, "assets"), { recursive: true });
+      writeFileSync(join(plugin, "paseo-plugin.json"), JSON.stringify({
+        id: "gallery",
+        icon: "assets/icon.png",
+        media: ["assets/screen.png", "https://example.org/remote.png", "../outside.png", "link/outside.png", "assets/extra.txt"],
+      }));
+      for (const name of ["icon.png", "screen.png", "extra.png", "extra.txt"]) {
+        writeFileSync(join(plugin, "assets", name), name);
+      }
+      writeFileSync(join(root, "src", "outside.png"), "outside");
+      symlinkSync(join(root, "src"), join(plugin, "link"), "junction");
+      const dest = join(root, "dest");
+      stageBundledPlugins(join(root, "src"), dest);
+      const assets = join(dest, "gallery", "assets");
+      expect(readdirSync(assets).sort()).toEqual(["icon.png", "screen.png"]);
+      expect(readFileSync(join(assets, "screen.png"), "utf8")).toBe("screen.png");
+      expect(existsSync(join(dest, "outside.png"))).toBe(false);
+      expect(existsSync(join(dest, "gallery", "link"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("stageBundledPlugins rewrites bun:sqlite in manager/server/statistics.ts to node:sqlite", () => {

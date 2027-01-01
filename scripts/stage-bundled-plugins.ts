@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stages bundled Paseo plugins from `plugins/` into a release payload directory,
-// keeping runtime source, manifests and icons while omitting git metadata, tests and dev files.
+// keeping runtime source, manifests, icons and screenshots while omitting git metadata, tests and dev files.
 //   stage-bundled-plugins.ts <src-dir> <dest-dir>
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -31,6 +31,7 @@ interface PluginManifest {
   id?: unknown;
   name?: unknown;
   icon?: unknown;
+  media?: unknown;
   [key: string]: unknown;
 }
 
@@ -172,16 +173,20 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       copyCodeTree(codeDir, join(outDir, dirName));
     }
 
-    if (typeof manifest.icon === "string" && manifest.icon.length > 0) {
-      const iconSrc = resolve(pluginDir, manifest.icon);
-      if (isRelativeInside(pluginDir, iconSrc) && existsSync(iconSrc)) {
-        const iconStat = lstatSync(iconSrc);
-        if (iconStat.isFile() && !iconStat.isSymbolicLink()) {
-          const iconDest = resolve(outDir, manifest.icon);
-          mkdirSync(dirname(iconDest), { recursive: true });
-          copyFileSync(iconSrc, iconDest);
-        }
-      }
+    const media = Array.isArray(manifest.media) ? manifest.media : [];
+    for (const asset of [manifest.icon, ...media]) {
+      if (typeof asset !== "string" || !asset || /[:\\]/.test(asset) || isAbsolute(asset)) continue;
+      if (asset !== manifest.icon && !/\.(png|jpe?g|webp|gif)$/i.test(asset)) continue;
+      const parts = asset.split("/");
+      if (parts.includes("..")) continue;
+      const source = resolve(pluginDir, asset);
+      if (!isRelativeInside(pluginDir, source) || !existsSync(source)) continue;
+      // A symlink in a parent folder can also lead outside the plugin.
+      if (parts.some((_, i) => lstatSync(join(pluginDir, ...parts.slice(0, i + 1))).isSymbolicLink())) continue;
+      if (!lstatSync(source).isFile()) continue;
+      const target = resolve(outDir, asset);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(source, target);
     }
 
     if (id === "manager") stageManagerSqlite(outDir);
