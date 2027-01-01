@@ -1,6 +1,6 @@
 # Porffor patches reference
 
-Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../porffor/patches) (20), [patches/porffor-node-modules](../porffor/node-modules-patches) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
+Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../porffor/patches) (23), [patches/porffor-node-modules](../porffor/node-modules-patches) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
 
 ## Upstream PR rules (`CanadaHonk/porffor`)
 
@@ -34,6 +34,8 @@ Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/hexuai/hexu/blo
 [36](#36-codegen-do-not-resolve-shadowed-or-unscoped-call-return-types) (Codegen; Ready; `make porffor-call-return-type-check`, `make porffor-standard-client-check`),
 [37](#37-builtins-hash-bigint-keys-by-value-in-collections) (Builtins; Ready; `make porffor-node-parity-check`, `make porffor-standard-client-check`),
 [38](#38-gc-throw-rangeerror-on-span-exhaustion) (GC OOM; Open issue; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts)),
+[40](#40-gc-mark-builtin-object-roots-as-objects) (GC roots; Ready; `make porffor-gc-root-type-check`),
+[41](#41-gc-check-block-kind-and-extent-before-tracing) (GC tracing; Ready; `make porffor-gc-root-type-check`),
 [bcryptjs-cipher](#bcryptjs-cipher-dependency-patch) (`bcryptjs`; Downstream; `make porffor-bcrypt-check`).
 
 ## Compiler and runtime patches (`patches/porffor/`)
@@ -161,6 +163,18 @@ Upstream: Ready post-`1822edd`; regen `builtins_precompiled.js`, run `test262` `
 [38](../porffor/patches/38-gc-throw-rangeerror-on-span-exhaustion.patch) (`compiler/render.js`): `porf_gc_span_alloc` throws `RangeError` (`porf_throw_new(TYPES.rangeerror, 0)`) instead of `abort()` so JS can catch oversized buffers without `SIGABRT`; `porf_alloc_slow` small-object OOM calls `exit(1)` (avoids recursive abort).
 Repro: allocate `ArrayBuffer` spans in `try/catch` past `PORF_HEAP_LIMIT`; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts).
 Upstream: Open issue; rebase past `1822edd` without `33`; audit C `porf_alloc` callers across `longjmp`, replace `msgId = 0`, align `exit(1)` vs `abort()` + `stderr` logging.
+
+### `40`: gc: mark builtin object roots as objects
+
+[40](../porffor/patches/40-gc-mark-builtin-object-roots-as-objects.patch) (`compiler/render.js`): marks every `getptr_*` root as an object. The root's type came from a function name lookup that included user functions, so a method or named function expression called `performance` or `Math` made the collector read that builtin object as a function. Its header (flags, prototype type, shape ID) became a closure address, and this root no longer kept its properties alive. TypeScript's exports have such a `performance` function: `hexu-paseo-plugin-compiler` read a path string as a closure environment with `0x656d6f68` ("home") slots and died with `SIGSEGV`.
+Repro: `const o = { performance() {} }; performance.note = {};`, then allocate past the address in the header; `make porffor-gc-root-type-check` ([smoke](../porffor/smoke/gc-root-type-smoke.mjs)).
+Upstream: Ready (2 lines).
+
+### `41`: gc: check block kind and extent before tracing
+
+[41](../porffor/patches/41-gc-check-block-kind-and-extent-before-tracing.patch) (`compiler/render.js`): a reference that disagrees with its block about being a function or closure environment keeps the block alive but traces it as the kind it was allocated with. Closure environments, coroutines, promises, promise reactions, ropes, collections, regular expressions and weak arrays are traced only when their header and slots fit their block. A wrong reference can then no longer send the collector outside a block.
+Check: `make porffor-gc-root-type-check` passes with `40` or `41` alone and crashes with neither; `make porffor-generator-gc-check`, `make porffor-gc-pause-check`.
+Upstream: Ready; propose after `40`.
 
 ## Dependency patches (`patches/porffor-node-modules/`)
 

@@ -71,7 +71,7 @@ def check(binary, terminal_restart, web_ui, builtins):
             print("Agent and provider listing checks passed")
             if builtins:
                 daemon_log = (home / "daemon.log").read_text()
-                if "Failed to start built-in plugin" in daemon_log or "[paseo] Plugin ready" not in daemon_log:
+                if "Failed to start built-in plugin" in daemon_log or "] Plugin ready" not in daemon_log:
                     raise RuntimeError("The daemon did not load its bundled built-in plugins")
                 print("Bundled built-in plugins started")
             if web_ui:

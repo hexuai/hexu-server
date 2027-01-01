@@ -1,0 +1,133 @@
+diff --git a/compiler/render.js b/compiler/render.js
+index ab87f0e..731d1d0 100644
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -2120,7 +2120,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
+     link.push(`${st}int porf_gc_mark_underlying_stores(void) {\n  int changed = 0;\n${markUnderlyingLines.join('\n')}\n  return changed;\n}\n\n`);
+     link.push(`${st}void porf_gc_compact_underlying_stores(void) {\n${compactUnderlyingLines.join('\n') || '  (void)0;'}\n}\n\n`);
+     link.push(usesCoro
+-      ? `${st}void porf_gc_mark_coro_roots(void) {\n  for (porf_coro_call* c = porf_coro_cur; c; c = c->parent) {\n    if (c->heap) porf_gc_mark_coro(c->heap);\n      else porf_coro_gc_scan(c);\n  }\n}\n\n${st}void porf_gc_mark_coro(u32 body) {\n  if (body != 0 && porf_gc_mark_body((i32)body)) porf_coro_gc_scan((porf_coro_call*)(MEM + body));\n}\n\n${st}void porf_gc_scan_coro(i32 body) {\n  porf_coro_gc_scan((porf_coro_call*)(MEM + body));\n}\n\n`
++      ? `${st}void porf_gc_mark_coro_roots(void) {\n  for (porf_coro_call* c = porf_coro_cur; c; c = c->parent) {\n    if (c->heap) porf_gc_mark_coro(c->heap);\n      else porf_coro_gc_scan(c);\n  }\n}\n\n${st}void porf_gc_mark_coro(u32 body) {\n  if (body != 0 && porf_gc_mark_body((i32)body)) porf_gc_scan_coro((i32)body);\n}\n\n${st}void porf_gc_scan_coro(i32 body) {\n  const porf_coro_call* c = (const porf_coro_call*)(MEM + body);\n  const i64 room = porf_gc_room(body);\n  if (room < (i64)PORF_CORO_HDR || c->argc < 0 || (i64)PORF_CORO_HDR + c->frame_size + (i64)c->argc * 8 > room) return;\n  porf_coro_gc_scan((porf_coro_call*)(MEM + body));\n}\n\n`
+       : `${st}void porf_gc_mark_coro_roots(void) {}\n${st}void porf_gc_mark_coro(u32 body) { (void)body; }\n${st}void porf_gc_scan_coro(i32 body) { (void)body; }\n\n`);
+   }
+ 
+@@ -3437,6 +3437,29 @@ static int porf_gc_array_like_shape_valid(i32 body) {
+   return entries == body + 16 ? 16 + bytes <= room : bytes <= porf_gc_room(entries);
+ }
+ 
++// functions and closure environments are always allocated with their type, so the block's kind is proof
++static inline int porf_gc_is_closure_kind(u32 kind) {
++  return kind == ${TYPES.function}u || kind == ${TYPES.__porffor_closureenv}u;
++}
++
++// whether everything a scan of body as type reads lies inside its block
++static int porf_gc_layout_valid(i32 body, i32 type) {
++  const i64 room = porf_gc_room(body);
++  switch (type) {
++    case ${TYPES.__porffor_closureenv}:
++      return room >= 8 && 8 + (i64)*(u32*)(MEM + body + 4) * 16 <= room;
++    case ${TYPES.promise}:
++      return room >= PORF_PROMISE_SIZE;
++    case ${TYPES.map}:
++    case ${TYPES.set}:
++    case ${TYPES.weakmap}:
++    case ${TYPES.weakset}:
++    case ${TYPES.regexp}:
++      return room >= 24;
++  }
++  return room >= 8;
++}
++
+ static void porf_gc_enqueue_mark(i32 body, i32 type) {
+   if (porf_gc_mark_queue_len == porf_gc_mark_queue_cap) {
+     const i32 new_cap = porf_gc_mark_queue_cap == 0 ? 4096 : porf_gc_mark_queue_cap * 2;
+@@ -3655,7 +3678,7 @@ static void porf_gc_mark_jsbits(jsbits bits) {
+ static void porf_gc_mark_promise_reaction(u32 raw);
+ 
+ static void porf_gc_mark_promise_reaction_chain(u32 raw) {
+-  while (raw != 0) {
++  while (porf_gc_is_block_start((i32)raw) && porf_gc_block_size((i32)raw) >= PORF_REACTION_SIZE) {
+     const u32 next = *(u32*)(MEM + raw + PORF_REACTION_NEXT);
+     porf_gc_mark_promise_reaction(raw);
+     raw = next;
+@@ -3672,7 +3695,7 @@ static void porf_gc_scan_promise_reaction(u32 raw) {
+ }
+ 
+ static void porf_gc_mark_promise_reaction(u32 raw) {
+-  if (raw == 0 || !porf_gc_is_block_start((i32)raw)) return;
++  if (!porf_gc_is_block_start((i32)raw) || porf_gc_block_size((i32)raw) < PORF_REACTION_SIZE) return;
+   if (!porf_gc_mark_body((i32)raw) && porf_gc_kind((i32)raw) == PORF_GC_KIND_PROMISE_REACTION) return;
+   porf_gc_set_kind((i32)raw, PORF_GC_KIND_PROMISE_REACTION);
+   porf_gc_scan_promise_reaction(raw);
+@@ -3742,6 +3765,7 @@ static int porf_gc_should_rescan_marked_body(i32 body, i32 type) {
+ }
+ 
+ static void porf_gc_scan_body(i32 body, i32 type) {
++  if (!porf_gc_layout_valid(body, type)) return;
+   switch (type) {
+     case ${TYPES.__porffor_closureenv}: {
+       const u32 parent = *(u32*)(MEM + body);
+@@ -3778,6 +3802,7 @@ static void porf_gc_scan_body(i32 body, i32 type) {
+       break;
+     case ${TYPES.__porffor_rope}: {
+       const u32 buf = *(u32*)(MEM + body + 4), flat = *(u32*)(MEM + body + 8);
++      if (porf_gc_room((i32)buf) < 12) break;
+       porf_gc_mark_body(buf);
+       if (flat != 0) porf_gc_mark_js((f64)flat, *(u32*)(MEM + buf + 8) ? ${TYPES.string} : ${TYPES.bytestring});
+       break;
+@@ -3875,6 +3900,7 @@ static void porf_gc_scan_body(i32 body, i32 type) {
+   }
+ }
+ 
++static void porf_gc_cons_mark_block(i32 body);
+ static void porf_gc_mark_js_now(f64 value, i32 type) {
+   // proxies ([ target, handler ]) and builtin iterators are arrays
+   if (type == ${TYPES.proxy}${ITERATOR_TYPES.map(x => ` || type == ${x}`).join('')}) type = ${TYPES.array};
+@@ -3894,8 +3920,14 @@ static void porf_gc_mark_js_now(f64 value, i32 type) {
+     const u64 bit = 1ull << (g & 63u);
+     if ((mw[PORF_GC_B_ALLOC] & bit) != 0ull) {
+       if (porf_gc_minor_mode && (mw[PORF_GC_B_YOUNG] & bit) == 0ull) return;
++      const u32 kind = porf_gc_kinds[g];
++      if (kind != (u32)type && (porf_gc_is_closure_kind(kind) || porf_gc_is_closure_kind((u32)type))) {
++        // the edge is wrong: keep the block alive, but trace it as what it was allocated as
++        porf_gc_cons_mark_block(body);
++        return;
++      }
+       if ((mw[PORF_GC_B_MARK] & bit) != 0ull) {
+-        if (porf_gc_kinds[g] == (u8)type) {
++        if (kind == (u32)type) {
+           porf_gc_scan_young_seen |= porf_gc_minor_mode;
+           return;
+         }
+@@ -4236,11 +4268,13 @@ static void porf_gc_weakmap_insert_bucket(i32 buckets, u32 capacity, f64 key, u3
+ }
+ 
+ static i32 porf_gc_array_entries_shallow(i32 arr, u32* len_out) {
+-  if (arr == 0) { *len_out = 0; return 0; }
++  if (porf_gc_room(arr) < 16) { *len_out = 0; return 0; }
+   u32 len = *(u32*)(MEM + arr);
+   const i32 entries = *(u32*)(MEM + arr + 4);
+   const u32 capacity = *(u32*)(MEM + arr + 8);
+   if (len > capacity) len = capacity;
++  const i64 room = entries == arr + 16 ? porf_gc_room(arr) - 16 : porf_gc_room(entries);
++  if ((i64)len * 8 > room) len = room > 0 ? (u32)(room / 8) : 0u;
+   if (entries != arr + 16 && !porf_gc_bg_weak) porf_gc_mark_body(entries);
+   *len_out = len;
+   return entries;
+@@ -4254,7 +4288,7 @@ static inline u32 porf_gc_weakmap_from(i32 body, u32 len) {
+ 
+ // only weakmaps and weaksets trace their arrays, card scans skip them
+ static void porf_gc_mark_weak_array(i32 arr) {
+-  if (arr == 0) return;
++  if (porf_gc_room(arr) < 16) return;
+   porf_gc_mark_body(arr);
+   porf_gc_set_kind(arr, PORF_GC_KIND_WEAK);
+   const i32 entries = *(u32*)(MEM + arr + 4);
+@@ -4379,6 +4413,7 @@ static void porf_gc_scan_registry(i32 body) {
+   porf_gc_mark_weak_array(cells);
+   u32 len = 0;
+   const jsbits* const entries = (const jsbits*)(MEM + porf_gc_array_entries_shallow(cells, &len));
++  if (len == 0) return;
+   porf_gc_mark_jsbits(entries[0]);
+   for (u32 i = porf_gc_registry_from(body); i < len; i += 3u) porf_gc_mark_jsbits(entries[i + 1u]);
+   porf_gc_push(&porf_gc_registries, (u32)body);

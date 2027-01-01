@@ -1,0 +1,16 @@
+diff --git a/compiler/render.js b/compiler/render.js
+index 6b90b42..ab87f0e 100644
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -2107,9 +2107,9 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
+         else if (g.name.endsWith('shapeTable')) markGlobalRawLines.push(`  porf_gc_mark_shapes((i32)${name}, (i32)${globalNames[g.name.replace(/shapeTable$/, 'shapeCount')]});`);
+         else if (g.name.endsWith('__Porffor_regex_cache')) markGlobalRawLines.push(`  porf_gc_mark_regex_cache((i32)${name});`);
+         else if (/getptr_/.test(g.name)) {
+-          const builtinName = g.name.slice(g.name.lastIndexOf('getptr_') + 'getptr_'.length);
+           flushRoots();
+-          markGlobalRootLines.push(`  if (${name} != 0) porf_gc_mark_js((f64)${name}, ${funcByName.has(builtinName) ? TYPES.function : TYPES.object});`);
++          // always a plain object: a builtin function's getptr is only the initialized flag 1
++          markGlobalRootLines.push(`  if (${name} > 1u) porf_gc_mark_js((f64)${name}, ${TYPES.object});`);
+         }
+         else markGlobalRawLines.push(`  porf_gc_mark_raw((i32)${name});`);
+       }
