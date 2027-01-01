@@ -41,11 +41,12 @@ gust cargo test --locked -j 64 --release -p hexu-server --test gateway benchmark
 
 | Path | Responsibility |
 | --- | --- |
-| `src/server.rs` | Unpacked `hexu-server` entry point and CLI dispatch |
+| `src/server.rs` | Unpacked `hexu-server` entry point for `daemon run`, `serve`, and CLI dispatch |
 | `src/gateway.rs` | Tokio listener, forwarding, and shutdown handling |
 | `src/backend/mod.rs` | `Backend` lifecycle contract |
 | `src/backend/paseo.rs` | `PaseoBackend`, sibling supervisor, and worker endpoint |
 | `launcher/Cargo.toml`, `src/main.rs` | `hexu-server-launcher` package and extraction entry point |
+| `scripts/stage-gateway.ts`, `porffor/gateway.patch` | Stage native compiler inputs and apply the gateway adapter patch to those copies |
 
 ## Make targets
 

@@ -19,13 +19,13 @@ flowchart LR
     Plugin -->|NDJSON on stdin| Writer["hexu-parquet"]
 ```
 
-- **Daemon mode.** `hexu-server daemon run` binds the client-facing loopback TCP endpoint, defaulting to `127.0.0.1:6767`. For a different loopback address, set `--listen` or `PASEO_LISTEN`. The gateway forwards to the worker's private ephemeral loopback TCP port. Paseo owns non-loopback and additional listeners, configured Unix sockets or named pipes, and the negotiated local IPC fast path.
+- **Daemon mode.** `hexu-server daemon run` and `hexu-server serve` start the gateway in the foreground. Managed `daemon start` launches the same gateway. It binds the client-facing loopback TCP endpoint, defaulting to `127.0.0.1:6767`. For a different loopback address, set `--listen` or `PASEO_LISTEN`. The gateway forwards to the worker's private ephemeral loopback TCP port. Paseo owns non-loopback and additional listeners, configured Unix sockets or named pipes, and direct local IPC, including the owner endpoint, TP3 Unix sockets, and TP3 shared memory.
 - **Forwarding.** Tokio copies bytes in both directions with `TCP_NODELAY` on both TCP streams and one 64 KiB copy buffer per direction. HTTP and WebSocket use the same forwarding path. The gateway adds no protocol framing or extra application-level buffering.
 - **Process lifecycle.** `PaseoBackend` launches the sibling `hexu-paseo-daemon` supervisor. The gateway handles Unix `SIGTERM` and `SIGINT` as graceful shutdown requests and sends `SIGHUP` to the backend for reload. Non-daemon commands run through the sibling `hexu-paseo` CLI.
 - **Client compatibility.** `hexu-paseo` retains pairing, admission, the `relay.paseo.sh` connection, and Paseo E2E handshake and encryption using `daemon-keypair.json`. Forwarding preserves the existing wire protocol and pairing for `hexu-ui` and upstream Paseo UI.
 - **Recording.** The [Parquet plugin](https://github.com/maci0/hexu/tree/main/plugins/parquet) subscribes to backend events when enabled. It is disabled by default. The Rust [`hexu-parquet` writer](https://github.com/maci0/hexu/tree/main/plugins/parquet/writer) reads backend-agnostic NDJSON on stdin.
 
-The gateway waits for the private worker's `/api/health` response before accepting clients. The supervisor publishes the gateway PID and client-facing listener in `paseo.pid` for existing discovery tools. The worker reports its own port separately. Reload can replace the worker and its private port while the gateway keeps the client-facing listener bound.
+The gateway waits for the private worker's `/api/health` response before accepting clients. The supervisor publishes the gateway PID and client-facing listener in `paseo.pid` for existing discovery tools. The worker atomically publishes its private port in the gateway's temporary directory on each start. Reload can replace the worker and its private port while the gateway keeps the client-facing listener bound.
 
 The Rust `Backend` trait defines how the gateway starts, locates, checks, reloads, and stops a backend. A new adapter can serve the same client protocol through the gateway while keeping the CLI, UI, and installer contracts stable.
 
