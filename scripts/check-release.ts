@@ -67,12 +67,14 @@ const compiled = join(home, "native-plugins");
 if (existsSync(compiled) && readdirSync(compiled).length > 0) {
   problems.push(`plugins were compiled: ${readdirSync(compiled).join(", ")}`);
 }
-const failed = readFileSync(join(home, "daemon.log"), "utf8")
-  .split("\n")
-  .filter((line) => line.includes("Failed to start built-in plugin"));
+const log = readFileSync(join(home, "daemon.log"), "utf8").split("\n");
+const failed = log.filter((line) => line.includes("Failed to start built-in plugin"));
 if (failed.length > 0) {
   problems.push(`${failed.length} built-in plugins of Paseo did not start, the first with: ${failed[0]}`);
 }
+// The plugin keeps running without its program, and records nothing.
+const stopped = log.find((line) => line.includes("Parquet writer stopped"));
+if (stopped) problems.push(`hexu-parquet does not run: ${stopped}`);
 if (problems.length > 0) {
   console.error(`The release is broken:\n- ${problems.join("\n- ")}`);
   process.exit(1);

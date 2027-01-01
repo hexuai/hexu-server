@@ -3,7 +3,13 @@ use crate::daemon_log::Watcher;
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process};
 use std::{
-    env, ffi::OsString, fs, io, net::SocketAddr, path::PathBuf, process::ExitStatus, time::Duration,
+    env,
+    ffi::OsString,
+    fs, io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitStatus,
+    time::Duration,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -111,6 +117,20 @@ fn local_target(listen: &str) -> io::Result<Option<SocketAddr>> {
     )))
 }
 
+const PARQUET_WRITER: &str = "HEXU_PARQUET_WRITER";
+
+/// The program of the Parquet plugin that this release ships, unless the user has set another.
+fn parquet_writer(supervisor: &Path) -> Option<PathBuf> {
+    if [PARQUET_WRITER, "PASEO_PARQUET_WRITER"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+    {
+        return None;
+    }
+    let writer = supervisor.with_file_name(format!("hexu-parquet{}", env::consts::EXE_SUFFIX));
+    writer.is_file().then_some(writer)
+}
+
 pub struct PaseoBackend {
     child: Child,
     pid: Option<u32>,
@@ -139,7 +159,10 @@ impl Backend for PaseoBackend {
         let log = Watcher::start(&config.home)
             .inspect_err(|e| eprintln!("hexu-server: backend crashes are not recorded: {e}"))
             .ok();
-        let mut cmd = Command::new(config.supervisor);
+        let mut cmd = Command::new(&config.supervisor);
+        if let Some(writer) = parquet_writer(&config.supervisor) {
+            cmd.env(PARQUET_WRITER, writer);
+        }
         cmd.args(config.args)
             .env("PASEO_HOME", config.home)
             .env_remove("PASEO_HOST")
@@ -241,5 +264,17 @@ mod tests {
             assert_eq!(local_target(addr).unwrap(), None);
         }
         assert!(local_target("localhost:bad").is_err());
+    }
+
+    #[test]
+    fn finds_the_parquet_writer_of_the_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = dir.path().join("hexu-paseo-daemon");
+        assert_eq!(parquet_writer(&supervisor), None);
+        let writer = dir
+            .path()
+            .join(format!("hexu-parquet{}", env::consts::EXE_SUFFIX));
+        fs::write(&writer, "").unwrap();
+        assert_eq!(parquet_writer(&supervisor), Some(writer));
     }
 }
