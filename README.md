@@ -2,7 +2,7 @@
 
 The native background service launcher and ahead-of-time (AOT) packaging toolchain for **hexu**.
 
-`hexu-server` compiles backend runtimes into fast, self-extracting native binaries (`hexu-server-<os>-<arch>`), starting with the `hexu-paseo` backend built via pinned Porffor plus static C/C++ libraries.
+`hexu-server` packages the Hexu local background service into fast, self-extracting native binaries (`hexu-server-<os>-<arch>`) with zero runtime dependencies.
 
 Website: [https://hexu.ai](https://hexu.ai)
 
@@ -21,7 +21,7 @@ Test the Rust self-extracting launcher crate using `gust` (or plain `cargo`):
 ```sh
 git clone https://github.com/maci0/hexu-server.git
 cd hexu-server
-HOME=/home/maci gust cargo test --locked -j 64
+gust cargo test --locked -j 64
 ```
 
 Run the Porffor compiler/runtime smoke suite (requires Node.js 24+ and Zig 0.17.1 on Linux):

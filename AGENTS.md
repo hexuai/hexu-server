@@ -2,7 +2,7 @@
 
 ## Tooling, packaging, and safety
 
-- Build and test the Rust launcher `--locked` (`HOME=/home/maci gust cargo test --locked -j 64`).
+- Build and test the Rust launcher `--locked` (`gust cargo test --locked -j 64`).
 - `deps/xterm/upstream` is generated: edit `deps/xterm/local.patch` and run `deps/xterm/scripts/vendor.ts`.
 - Keep all Porffor compiler/runtime patches minimal and documented in `docs/porffor-patches.md`.
 - Keep upstream Paseo interop markers (`--paseo-terminal-worker`, `paseo-terminal-worker-runtime.json`) intact; name all hexu-owned binaries `hexu-server` and `hexu-paseo-*`.
