@@ -11,4 +11,6 @@ pub trait Backend: Sized {
     fn reload(&self) -> io::Result<()>;
     async fn shutdown(&mut self) -> io::Result<ExitStatus>;
     async fn wait(&mut self) -> io::Result<ExitStatus>;
+    /// Called when the backend ended although nobody stopped it.
+    fn ended(&mut self, status: ExitStatus, was_ready: bool);
 }

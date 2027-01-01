@@ -70,7 +70,12 @@ pub async fn run<B: Backend>(listen: Option<SocketAddr>, config: B::Config) -> i
     let result = loop {
         let probe = if ready { None } else { backend.endpoint().ok() };
         tokio::select! {
-            status = backend.wait() => break status,
+            status = backend.wait() => {
+                if let Ok(status) = status {
+                    backend.ended(status, ready);
+                }
+                break status;
+            }
             _ = &mut stop => {
                 drop(listener);
                 break backend.shutdown().await;

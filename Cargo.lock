@@ -146,6 +146,7 @@ name = "hexu-server-launcher"
 version = "0.23.0"
 dependencies = [
  "rustix",
+ "serde_json",
  "tar",
  "tempfile",
  "zstd",

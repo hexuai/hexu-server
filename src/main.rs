@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+#[allow(dead_code, reason = "the server uses the rest")]
+mod crash;
+
 const BUFFER_BYTES: usize = 1 << 20;
 const PROGRAM: &str = if cfg!(windows) {
     "hexu-server.exe"
@@ -14,6 +17,7 @@ const PROGRAM: &str = if cfg!(windows) {
 
 #[cfg(not(test))]
 fn main() {
+    crash::install();
     let payload = include_bytes!(env!("HEXU_SERVER_PAYLOAD"));
     let id = include_str!(env!("HEXU_SERVER_PAYLOAD_ID")).trim_end_matches(['\r', '\n']);
     if let Err(error) = run(payload, id, env::args_os().skip(1).collect()) {
@@ -67,7 +71,18 @@ fn run(payload: &[u8], id: &str, args: Vec<OsString>) -> io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        std::process::exit(command.status()?.code().unwrap_or(1))
+        let status = command.status()?;
+        let exit = crash::Exit::of(status);
+        if exit.fault().is_some() {
+            let crash = crash::Crash {
+                process: "hexu-server".into(),
+                exit,
+                version: env!("CARGO_PKG_VERSION").into(),
+                ..crash::Crash::default()
+            };
+            crash.report();
+        }
+        std::process::exit(status.code().unwrap_or(1))
     }
 }
 

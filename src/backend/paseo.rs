@@ -1,4 +1,5 @@
 use super::Backend;
+use crate::daemon_log::Watcher;
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process};
 use std::{
@@ -112,7 +113,9 @@ fn local_target(listen: &str) -> io::Result<Option<SocketAddr>> {
 
 pub struct PaseoBackend {
     child: Child,
+    pid: Option<u32>,
     runtime: TempDir,
+    log: Option<Watcher>,
 }
 
 #[cfg(unix)]
@@ -133,6 +136,9 @@ impl Backend for PaseoBackend {
 
     fn spawn(config: Launch, public: Option<SocketAddr>) -> io::Result<Self> {
         let runtime = tempfile::Builder::new().prefix("hexu-").tempdir()?;
+        let log = Watcher::start(&config.home)
+            .inspect_err(|e| eprintln!("hexu-server: backend crashes are not recorded: {e}"))
+            .ok();
         let mut cmd = Command::new(config.supervisor);
         cmd.args(config.args)
             .env("PASEO_HOME", config.home)
@@ -151,9 +157,12 @@ impl Backend for PaseoBackend {
         }
         #[cfg(unix)]
         cmd.process_group(0);
+        let child = cmd.spawn()?;
         Ok(Self {
-            child: cmd.spawn()?,
+            pid: child.id(),
+            child,
             runtime,
+            log,
         })
     }
 
@@ -200,6 +209,12 @@ impl Backend for PaseoBackend {
 
     async fn wait(&mut self) -> io::Result<ExitStatus> {
         self.child.wait().await
+    }
+
+    fn ended(&mut self, status: ExitStatus, was_ready: bool) {
+        if let Some(log) = &self.log {
+            log.supervisor_ended(status, self.pid, was_ready);
+        }
     }
 }
 
