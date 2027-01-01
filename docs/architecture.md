@@ -60,6 +60,8 @@ The [release workflow](../.github/workflows/release.yml) pins `HEXU_PASEO_COMMIT
 
 Tagged gateway builds pass their release identifier to the backend as `HEXU_SERVER_RELEASE_TAG`. The backend advertises it as the optional `hexuTag` field in the `server_info` greeting. The greeting's `version` field still reports the bundled Paseo version.
 
+`make backend-sdk` applies `porffor/protocol.patch` before building the protocol validators. The gateway staging step applies `porffor/gateway.patch` to the disposable server and CLI sources.
+
 ## Bundle ownership
 
 | Component | Role |

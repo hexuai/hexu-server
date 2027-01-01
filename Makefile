@@ -128,8 +128,8 @@ $(PASEO)/package.json:
 	@echo "Missing hexu-paseo checkout at $(PASEO). Clone hexuai/hexu-paseo beside hexu-server or set HEXU_PASEO_DIR." >&2
 	@exit 1
 
-define apply_node_mod_patches
-	@set -e; for patch in "$(1)"/*.patch; do \
+define apply_backend_patches
+	@set -e; for patch in $(1); do \
 	  if ! git -C "$(PASEO)" apply --reverse --check "$$patch" 2>/dev/null; then \
 	    git -C "$(PASEO)" apply "$$patch"; \
 	  fi; \
@@ -137,10 +137,13 @@ define apply_node_mod_patches
 endef
 
 patches:
-	$(call apply_node_mod_patches,$(NODE_MOD_PATCH_DIR))
+	$(call apply_backend_patches,"$(NODE_MOD_PATCH_DIR)"/*.patch)
 
-.PHONY: backend-sdk
-backend-sdk: $(PASEO)/package.json
+.PHONY: backend-sdk backend-protocol-patch
+backend-protocol-patch: $(PASEO)/package.json
+	$(call apply_backend_patches,"$(ROOT)/porffor/protocol.patch")
+
+backend-sdk: backend-protocol-patch
 	cd $(PASEO) && { $(NPM) run build --workspace=@getpaseo/protocol & protocol=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/relay & relay=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/highlight & highlight=$$!; \
