@@ -442,6 +442,22 @@ export async function precompileBundledServerPlugins(
   return ids;
 }
 
+export function buildSharedBoardHelper(release: string, pluginSources: string) {
+  if (!existsSync(join(release, "plugins", "shared-board", "paseo-plugin.json"))) return;
+  const target = resolvePluginTarget();
+  const folder = join(release, "plugin-runtime", "prebuilt");
+  const output = join(folder, "hexu-shared-board" + target.exe);
+  mkdirSync(folder, { recursive: true });
+  execFileSync("go", ["build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", output, "."], {
+    cwd: join(pluginSources, "shared-board", "transport"),
+    env: { ...process.env, CGO_ENABLED: "0", GOWORK: "off",
+      GOOS: target.os === "macos" ? "darwin" : target.os, GOARCH: target.arch === "aarch64" ? "arm64" : "amd64" },
+    stdio: "inherit",
+  });
+  if (!target.exe) chmodSync(output, 0o755);
+  console.log("built hexu-shared-board for " + target.os + "/" + target.arch);
+}
+
 async function main() {
   const releaseArg = process.argv[2];
   if (!releaseArg) throw new Error("usage: precompile-bundled-plugins.ts <staged-release>");
@@ -456,6 +472,8 @@ async function main() {
   const clients = await precompileBundledPlugins(release, compileClient, target, { jobs: clientJobs, cache });
   console.log(`precompiled ${clients.length} bundled client plugins: ${clients.join(", ")}`);
   if (hasRuntime) {
+    const sources = process.argv[3] || process.env.HEXU_PLUGINS_DIR || join(repoRoot, "..", "hexu", "plugins");
+    buildSharedBoardHelper(release, resolve(sources));
     const servers = await precompileBundledServerPlugins(release, { jobs: serverJobs, cache, target });
     console.log(`precompiled ${servers.length} bundled server plugins: ${servers.join(", ")}`);
   }

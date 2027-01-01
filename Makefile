@@ -461,7 +461,7 @@ porffor-package: porffor-web-ui
 	    dest_native=$$($(if $(EXE),cygpath -m "$$dest",printf '%s' "$$dest")); \
 	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \
 	    $(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$$plugins_native" "$$dest_native/plugins"; \
-	    $(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$$dest_native"; \
+	    $(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$$dest_native" "$$plugins_native"; \
 	  fi; \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server$(EXE) paseo$(EXE) hexu-paseo$(EXE) hexu-paseo-daemon$(EXE) hexu-paseo-worker$(EXE) hexu-paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ]; then \

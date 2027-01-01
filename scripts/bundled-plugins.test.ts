@@ -9,6 +9,8 @@ const ROOT = resolve(import.meta.dir, "..");
 const PLUGINS_ROOT = resolve(process.env.HEXU_PLUGINS_DIR || join(ROOT, "..", "hexu", "plugins"));
 const UI_ROOT = resolve(process.env.HEXU_UI_DIR || join(ROOT, "..", "hexu-ui"));
 const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "sortie", "visual-ask"];
+const hasBoard = existsSync(join(PLUGINS_ROOT, "shared-board", "paseo-plugin.json"));
+if (hasBoard) BUNDLED_SERVER_PLUGINS.push("shared-board");
 
 function hasPopulatedPlugins(dir: string): boolean {
   if (!existsSync(dir)) return false;
@@ -140,18 +142,25 @@ describe("bundled plugins standalone build and regressions", () => {
     const dest = mkdtempSync(join(tmpdir(), "hexu-stage-all-"));
     try {
       const staged = stageBundledPlugins(PLUGINS_ROOT, dest);
-      expect(staged).toEqual([
+      // The release pin and a newer checkout can contain different plugin sets.
+      const manifests = readdirSync(PLUGINS_ROOT).filter((id) =>
+        existsSync(join(PLUGINS_ROOT, id, "paseo-plugin.json")),
+      );
+      expect(staged).toEqual(manifests.sort());
+      expect(staged).toEqual(expect.arrayContaining([
         "alias",
         "cleanup",
         "cua-driver",
         "daybreak",
         "manager",
         "parquet",
+        ...(hasBoard ? ["shared-board"] : []),
         "sortie",
         "subscriptions",
         "visual-ask",
         "yolo",
-      ]);
+      ]));
+      if (hasBoard) expect(existsSync(join(dest, "shared-board", "transport"))).toBe(false);
       for (const id of staged) {
         const manifest = JSON.parse(readFileSync(join(dest, id, "paseo-plugin.json"), "utf8"));
         expect(manifest.id).toBe(id);
