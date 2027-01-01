@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: hexuai/hexu-paseo
-          ref: 00e88c75cd14bd1092ed1473d3b369d1cd1fcc29
+          ref: 31119953e835892d2751a995adb9c1b2276cfd64
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -113,6 +113,18 @@ jobs:
             --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins \
             --workspace=@getpaseo/server --workspace=@getpaseo/cli
           npm run build:server
+      - name: Check out the dual-role Alias guest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/paseo-alias
+          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          path: .scratch/plugins/alias
+          persist-credentials: false
+      - name: Exercise the packaged Wasm helper and staging pipeline
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          cargo +1.101.0 build --locked --bin hexu-paseo-wasm
+          HEXU_WASM_PLUGINS="$PWD/.scratch/plugins" node --test scripts/wasm-package.test.ts
       - name: Exercise three transports through the gateway process
         run: |
           rustup toolchain install 1.101.0 --profile minimal

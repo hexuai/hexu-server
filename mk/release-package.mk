@@ -24,8 +24,9 @@ porffor-dist: porffor-cli porffor-supervisor porffor-worker
 gateway:
 	mkdir -p "$(BUILD_DIR)/porffor"
 	CARGO_TARGET_DIR="$(LAUNCHER_TARGET_DIR)" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
-	  --bin hexu-server --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"
+	  --bin hexu-server --bin hexu-paseo-wasm --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"
 	cp "$(LAUNCHER_TARGET_DIR)/$(SINGLE_RUST_TARGET)/release/hexu-server$(EXE)" "$(BUILD_DIR)/porffor/"
+	cp "$(LAUNCHER_TARGET_DIR)/$(SINGLE_RUST_TARGET)/release/hexu-paseo-wasm$(EXE)" "$(BUILD_DIR)/porffor/"
 
 porffor-package: $(if $(PORFFOR_PREPARED_CORE),gateway,porffor-web-ui)
 	@mkdir -p "$(DIST_DIR)"
@@ -44,6 +45,7 @@ porffor-package: $(if $(PORFFOR_PREPARED_CORE),gateway,porffor-web-ui)
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server$(EXE) paseo$(EXE) hexu-paseo$(EXE) hexu-paseo-daemon$(EXE) hexu-paseo-worker$(EXE) hexu-paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";)) \
+	  cp "$(BUILD_DIR)/porffor/hexu-paseo-wasm$(EXE)" "$$dest/"; \
 	  if [ -n "$(EXE)" ]; then \
 	    clang_bin=$$(dirname "$$(command -v clang)"); \
 	    cp "$$clang_bin/libc++.dll" "$$clang_bin/libunwind.dll" "$$clang_bin/libz-1.dll" "$$dest/"; \

@@ -36,6 +36,26 @@ interface PluginManifest {
   [key: string]: unknown;
 }
 
+// Match the desktop loader's local v1 filenames. Never copy undeclared files
+// or fall back to compiling a compatibility entry on a malformed declaration.
+function stageWasm(dir: string, out: string, declaration: unknown): void {
+  if (!declaration || typeof declaration !== "object") throw new Error("Invalid Wasm declaration");
+  const { abi, ui, server } = declaration as Record<string, unknown>;
+  if (abi !== 1 || (ui === undefined && server === undefined)) throw new Error("Invalid Wasm ABI or roles");
+  for (const name of new Set([ui, server])) {
+    if (name === undefined) continue;
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+\.wasm$/.test(name)) {
+      throw new Error("Expected a local Wasm filename");
+    }
+    const file = join(dir, name);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 512 * 1024 || !WebAssembly.validate(readFileSync(file))) {
+      throw new Error("Invalid Wasm module " + name);
+    }
+    copyFileSync(file, join(out, name));
+  }
+}
+
 function normalizeBundledPluginId(rawId: string): string {
   return rawId.startsWith("paseo-") ? rawId.slice("paseo-".length) : rawId;
 }
@@ -150,7 +170,13 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
     const outDir = join(resolvedDest, id);
     mkdirSync(outDir, { recursive: true });
 
+    const wasm = Object.hasOwn(manifest, "wasm");
+    if (wasm) {
+      if ("build" in manifest) throw new Error("Wasm plugins cannot run build commands");
+      stageWasm(pluginDir, outDir, manifest.wasm);
+    }
     for (const name of children.sort()) {
+      if (wasm && ROOT_CODE_RE.test(name)) continue;
       if (!TOP_LEVEL_FILES.has(name) && !OVERVIEW_LOCALE_RE.test(name) &&
           !(ROOT_CODE_RE.test(name) && !TEST_FILE_RE.test(name))) continue;
       const srcPath = join(pluginDir, name);
@@ -167,7 +193,7 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       writeFileSync(join(outDir, "paseo-plugin.json"), `${JSON.stringify(updatedManifest, null, 2)}\n`);
     }
 
-    for (const dirName of CODE_DIRS) {
+    for (const dirName of wasm ? [] : CODE_DIRS) {
       const codeDir = join(pluginDir, dirName);
       if (!existsSync(codeDir)) continue;
       const dirStat = lstatSync(codeDir);
