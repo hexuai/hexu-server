@@ -7,7 +7,7 @@ use std::{
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UnixListener, UnixStream},
     process::{Child, Command},
     time::{sleep, timeout},
 };
@@ -273,6 +273,109 @@ async fn crash_during_readiness_is_propagated() {
 #[tokio::test]
 async fn terminate_during_readiness_reaps_supervisor() {
     Server::start().await.stop(Signal::TERM).await;
+}
+
+#[tokio::test]
+async fn reload_routes_new_connections_without_interrupting_established_streams() {
+    let server = Server::start().await;
+    server.ready().await;
+    timeout(LIMIT, async {
+        let mut existing = TcpStream::connect(server.public).await.unwrap();
+        let (mut old_worker, _) = server.backend.accept().await.unwrap();
+
+        let replacement = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        fs::write(
+            server.home.path().join("replacement"),
+            replacement.local_addr().unwrap().port().to_string(),
+        )
+        .unwrap();
+        server.signal(Signal::HUP);
+        assert_eq!(read(&server.home.path().join("reloaded")).await, "reload");
+
+        let mut new_client = TcpStream::connect(server.public).await.unwrap();
+        let (mut new_worker, _) = replacement.accept().await.unwrap();
+        for (client, worker, marker) in [
+            (&mut existing, &mut old_worker, b"old"),
+            (&mut new_client, &mut new_worker, b"new"),
+        ] {
+            client.write_all(marker).await.unwrap();
+            let mut actual = [0; 3];
+            worker.read_exact(&mut actual).await.unwrap();
+            assert_eq!(&actual, marker);
+            worker.write_all(marker).await.unwrap();
+            client.read_exact(&mut actual).await.unwrap();
+            assert_eq!(&actual, marker);
+        }
+    })
+    .await
+    .unwrap();
+    server.stop(Signal::TERM).await;
+}
+
+#[tokio::test]
+async fn shutdown_drains_the_last_reply_and_closes_the_public_listener() {
+    let server = Server::start().await;
+    server.ready().await;
+    let mut client = TcpStream::connect(server.public).await.unwrap();
+    let (mut worker, _) = timeout(LIMIT, server.backend.accept()).await.unwrap().unwrap();
+    let public = server.public;
+    let stopped = server.home.path().join("stopped");
+    let ((), ()) = tokio::join!(server.stop(Signal::INT), async {
+        timeout(LIMIT, async {
+            assert_eq!(read(&stopped).await, "stopped");
+            assert!(TcpStream::connect(public).await.is_err());
+            client.shutdown().await.unwrap();
+            assert_eq!(worker.read(&mut [0]).await.unwrap(), 0);
+            worker.write_all(b"final reply").await.unwrap();
+            worker.shutdown().await.unwrap();
+            let mut data = Vec::new();
+            client.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, b"final reply");
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[tokio::test]
+async fn unix_listener_stays_owned_by_the_backend() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let path = dir.join("backend.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    script(
+        &dir.join("hexu-paseo-daemon"),
+        r#"
+test -z "${HEXU_GATEWAY_LISTEN+x}" && test -z "${HEXU_GATEWAY_PORT_FILE+x}" || exit 2
+trap 'echo stopped > stopped; exit 0' TERM
+echo "$PASEO_LISTEN" > listen
+while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
+"#,
+    );
+    let address = format!("unix://{}", path.display());
+    let mut child = command(dir)
+        .args(["daemon", "run", "--listen", &address])
+        .spawn()
+        .unwrap();
+    assert_eq!(read(&dir.join("listen")).await, address);
+
+    timeout(LIMIT, async {
+        let mut client = UnixStream::connect(&path).await.unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        client.write_all(b"local").await.unwrap();
+        let mut data = [0; 5];
+        peer.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"local");
+        peer.write_all(b"ready").await.unwrap();
+        client.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"ready");
+    })
+    .await
+    .unwrap();
+
+    kill_process(Pid::from_raw(child.id().unwrap() as i32).unwrap(), Signal::TERM).unwrap();
+    assert!(timeout(LIMIT, child.wait()).await.unwrap().unwrap().success());
+    assert_eq!(read(&dir.join("stopped")).await, "stopped");
 }
 
 #[cfg(target_os = "linux")]
