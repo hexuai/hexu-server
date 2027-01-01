@@ -64,7 +64,7 @@ impl Launch {
                 .join(path);
         }
         Ok(Self {
-            supervisor: exe.with_file_name(format!("hexu-paseo-daemon{}", env::consts::EXE_SUFFIX)),
+            supervisor: crate::sibling(&exe, "hexu-paseo-daemon"),
             home: std::path::absolute(home)?,
             listen,
             args,

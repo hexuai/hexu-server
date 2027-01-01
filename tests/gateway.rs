@@ -69,6 +69,26 @@ exit 42"#,
     }
 }
 
+#[tokio::test]
+async fn a_linked_server_runs_the_programs_beside_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    script(&dir.path().join("hexu-paseo"), "echo \"cli $1\"");
+    drop(command(dir.path()));
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let link = bin.join("hexu-server");
+    std::os::unix::fs::symlink("../hexu-server", &link).unwrap();
+    let output = Command::new(link)
+        .arg("pair")
+        .env_clear()
+        .env("HOME", dir.path())
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"cli pair\n");
+}
+
 struct Server {
     child: Child,
     home: TempDir,
