@@ -17,7 +17,7 @@ on:
 
 env:
   # The maci0/hexu commit that every release bundles, so a rebuilt tag gets the same plugins.
-  HEXU_PLUGINS_COMMIT: b4822213e41b606f47f9ce6e90f8f77e26a4431b
+  HEXU_PLUGINS_COMMIT: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
 
 permissions:
   contents: read
