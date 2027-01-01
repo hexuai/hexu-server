@@ -131,9 +131,29 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 [[package]]
 name = "hexu-origin"
 version = "0.1.0"
-source = "git+https://github.com/hexuai/hexu-core.git?rev=256e826a25cae51134a82a5b9027209f3b39a22b#256e826a25cae51134a82a5b9027209f3b39a22b"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=4ef53dd999fa13151daa9098f067bdd8fcfc6182#4ef53dd999fa13151daa9098f067bdd8fcfc6182"
 dependencies = [
+ "hexu-plugin-api",
  "url",
+]
+
+[[package]]
+name = "hexu-origin-plugin"
+version = "0.1.0"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=4ef53dd999fa13151daa9098f067bdd8fcfc6182#4ef53dd999fa13151daa9098f067bdd8fcfc6182"
+dependencies = [
+ "hexu-origin",
+ "hexu-plugin-api",
+ "url",
+]
+
+[[package]]
+name = "hexu-plugin-api"
+version = "0.1.0"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=4ef53dd999fa13151daa9098f067bdd8fcfc6182#4ef53dd999fa13151daa9098f067bdd8fcfc6182"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -142,6 +162,8 @@ version = "0.23.0"
 dependencies = [
  "base64",
  "hexu-origin",
+ "hexu-origin-plugin",
+ "hexu-plugin-api",
  "rustix",
  "serde_json",
  "tempfile",
@@ -409,6 +431,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]

@@ -7,6 +7,7 @@ Every prompt, skill, system instruction, and tool/schema description shipped to 
 ## Tooling, packaging, and safety
 
 - Build and test the Rust launcher `--locked` (`gust cargo test --locked -j 64`).
+- Keep shared policies behind required plugin contracts. Before changing the origin plugin pin, run its Anneal proof and deterministic simulations at the pinned hexu-core revision. Follow `docs/testing.md` there and test the server binding here.
 - `deps/xterm/upstream` is generated: edit `deps/xterm/local.patch` and run `deps/xterm/scripts/vendor.ts`.
 - Keep all Porffor compiler/runtime patches minimal and documented in `docs/porffor-patches.md`.
 - Keep upstream Paseo interop markers (`--paseo-terminal-worker`, `paseo-terminal-worker-runtime.json`) intact; name all hexu-owned binaries `hexu-server` and `hexu-paseo-*`.

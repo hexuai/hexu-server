@@ -4,6 +4,7 @@ mod capability_scope;
 mod crash;
 mod daemon_log;
 mod gateway;
+mod gateway_plugins;
 mod listener_config;
 
 use std::{
@@ -52,7 +53,8 @@ fn run() -> io::Result<i32> {
     }
 
     let launch = Launch::parse(exe, options)?;
-    let listener = listener_config::ListenerConfig::from_env(launch.listen()?)?;
+    let plugins = gateway_plugins::Plugins::start()?;
+    let listener = listener_config::ListenerConfig::from_env(launch.listen()?, plugins.origin()?)?;
     if let Some(url) = listener.public_url {
         eprintln!("hexu-server: configured public URL {url}");
     }

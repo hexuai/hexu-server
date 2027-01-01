@@ -1,0 +1,7 @@
+{
+  "pins": ["gateway"],
+  "instances": [
+    { "id": "origin", "plugin": "gateway-origin", "provides": { "gateway.public-origin": 1 } },
+    { "id": "gateway", "plugin": "gateway", "needs": { "gateway.public-origin": { "version": 1 } } }
+  ]
+}
