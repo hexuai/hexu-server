@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -13,7 +14,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -220,7 +220,8 @@ function loadEsbuildApi(runtimeDir: string) {
     process.env.ESBUILD_BINARY_PATH = runtimeEsbuild;
   }
   try {
-    const req = createRequire(join(paseoDir, "package.json"));
+    // The daemon's esbuild, which plugin-runtime ships. The repository root has another version.
+    const req = createRequire(join(paseoDir, "packages", "server", "package.json"));
     return req("esbuild") as typeof import("esbuild");
   } finally {
     if (prev === undefined) delete process.env.ESBUILD_BINARY_PATH;
@@ -323,7 +324,8 @@ function compileServerWithPorffor(
     },
   });
   if (!isWin) chmodSync(tempOut, 0o755);
-  renameSync(tempOut, outputPath);
+  // Not a rename: the temporary folder can be on another drive, as on GitHub's Windows runners.
+  copyFileSync(tempOut, outputPath);
 }
 
 export interface ServerPrecompileOptions {

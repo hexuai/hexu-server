@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  bundleServerEntry,
   clientLibraryName,
   findClientEntry,
   nativeServerExecutableName,
@@ -204,4 +205,60 @@ test("precompiles staged server plugins into plugin-runtime/prebuilt with hexu-p
       else expect(name.endsWith(".plugin")).toBe(true);
     }
   }
+});
+
+test("bundles server plugins with the daemon's esbuild, not the one at the repository root", async () => {
+  const root = fixture();
+  for (const dir of [".", "packages/server"]) {
+    const esbuild = join(root, dir, "node_modules/esbuild");
+    mkdirSync(esbuild, { recursive: true });
+    writeFileSync(join(root, dir, "package.json"), "{}");
+    writeFileSync(join(esbuild, "package.json"), JSON.stringify({ name: "esbuild", main: "index.js" }));
+    writeFileSync(
+      join(esbuild, "index.js"),
+      `exports.build = async () => ({ outputFiles: [{ text: ${JSON.stringify(dir)} }] });`,
+    );
+  }
+  const entry = join(root, "index.server.ts");
+  writeFileSync(entry, "");
+  const previous = process.env.HEXU_PASEO_DIR;
+  process.env.HEXU_PASEO_DIR = root;
+  try {
+    expect(await bundleServerEntry(entry, join(root, "plugin-runtime"))).toBe("packages/server");
+  } finally {
+    if (previous === undefined) delete process.env.HEXU_PASEO_DIR;
+    else process.env.HEXU_PASEO_DIR = previous;
+  }
+});
+
+// Linux has a second file system to stand in for the other drive of a Windows runner.
+const otherDrive = "/dev/shm";
+const withOtherDrive = test.skipIf(
+  !existsSync(otherDrive) || statSync(otherDrive).dev === statSync(tmpdir()).dev,
+);
+withOtherDrive("stores a compiled server plugin when the temporary folder is on another drive", async () => {
+  const release = fixture();
+  const runtime = join(release, "plugin-runtime");
+  mkdirSync(join(runtime, "porffor-deps"), { recursive: true });
+  mkdirSync(join(runtime, "sdk/node_modules"), { recursive: true });
+  writeFileSync(join(runtime, "revision"), "rev");
+  mkdirSync(join(release, "plugins/demo"), { recursive: true });
+  writeFileSync(join(release, "plugins/demo/index.server.ts"), "");
+  const compiler = join(release, "compiler.mjs");
+  writeFileSync(
+    compiler,
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv.at(-1), "compiled");\n`,
+  );
+  const previous = { PORF_ENTRY: process.env.PORF_ENTRY, TMPDIR: process.env.TMPDIR };
+  Object.assign(process.env, { PORF_ENTRY: compiler, TMPDIR: otherDrive });
+  try {
+    await precompileBundledServerPlugins(release, { bundleServer: async () => "bundle" });
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  const output = join(runtime, "prebuilt", nativeServerExecutableName("rev", "bundle"));
+  expect(readFileSync(output, "utf8")).toBe("compiled");
 });

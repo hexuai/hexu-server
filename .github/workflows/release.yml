@@ -8,13 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: Branch, tag, or commit of maci0/hexu-paseo to compile
+        description: Branch, tag, or commit of maci0/hexu-paseo to compile (empty for HEXU_PASEO_COMMIT)
         type: string
-        default: 0.23.2-tp
       plugins_ref:
-        description: Branch, tag, or commit of maci0/hexu for bundled plugins
+        description: Branch, tag, or commit of maci0/hexu for bundled plugins (empty for HEXU_PLUGINS_COMMIT)
         type: string
-        default: main
+
+env:
+  # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
+  # a commit of maci0/hexu-paseo 0.23.2-tp, one of maci0/hexu main, and a transcribe.cpp release.
+  HEXU_PASEO_COMMIT: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
+  HEXU_PLUGINS_COMMIT: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
+  TRANSCRIBE_TAG: v0.6.0
 
 permissions:
   contents: read
@@ -35,13 +40,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          ref: ${{ inputs.paseo_ref || env.HEXU_PASEO_COMMIT }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu
-          ref: ${{ inputs.plugins_ref || 'main' }}
+          ref: ${{ inputs.plugins_ref || env.HEXU_PLUGINS_COMMIT }}
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
@@ -80,6 +85,8 @@ jobs:
           workload: hexu-server
       - name: Build and verify hexu-server-linux-x64
         env:
+          # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
         run: |
@@ -99,10 +106,11 @@ jobs:
   windows:
     name: Build and verify hexu-server (Windows x64)
     runs-on: windows-2025
-    timeout-minutes: 90
+    # Compiling the bundled plugins takes up to an hour of it.
+    timeout-minutes: 150
     defaults:
       run:
-        shell: msys2 {0}
+        shell: bash
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -110,21 +118,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          ref: ${{ inputs.paseo_ref || env.HEXU_PASEO_COMMIT }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu
-          ref: ${{ inputs.plugins_ref || 'main' }}
+          ref: ${{ inputs.plugins_ref || env.HEXU_PLUGINS_COMMIT }}
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: CLANG64
+          update: false
+          path-type: inherit
           install: >-
-            git make zstd
+            make unzip
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-libuv
@@ -133,6 +143,19 @@ jobs:
             mingw-w64-clang-x86_64-zstd
             mingw-w64-clang-x86_64-zlib
             mingw-w64-clang-x86_64-sqlite3
+      - name: Configure the MSYS2 toolchain
+        shell: msys2 {0}
+        run: |
+          clang64=$(cygpath -m /clang64)
+          printf '%s\n%s\n' "$(cygpath -w /clang64/bin)" "$(cygpath -w /usr/bin)" >> "$GITHUB_PATH"
+          {
+            printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64"
+            printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64"
+            printf 'PYTHON=python\n'
+            # make cannot use backslashes in these paths.
+            printf 'HEXU_PASEO_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu-paseo")"
+            printf 'HEXU_PLUGINS_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu/plugins")"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
@@ -140,12 +163,15 @@ jobs:
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
+          rustup target add x86_64-pc-windows-msvc
       - name: Build and verify hexu-server-windows-x64.exe
         env:
-          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
-          HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
+          # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
-          cargo test --locked
+          uname -s
+          env -u CC -u CXX cargo test --locked
           make porffor-deps
           make dist PORFFOR_JOBS=4
           (cd dist && sha256sum -c hexu-server-windows-x64.exe.sha256)
@@ -160,7 +186,8 @@ jobs:
   macos:
     name: Build and verify hexu-server (macOS ${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # Compiling the bundled plugins takes up to an hour of it.
+    timeout-minutes: 150
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -179,13 +206,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          ref: ${{ inputs.paseo_ref || env.HEXU_PASEO_COMMIT }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu
-          ref: ${{ inputs.plugins_ref || 'main' }}
+          ref: ${{ inputs.plugins_ref || env.HEXU_PLUGINS_COMMIT }}
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
@@ -194,14 +221,22 @@ jobs:
           node-version: '24.22.3'
       - name: Install native dependencies and Rust
         run: |
-          brew install libuv openssl@3 brotli zstd pkg-config
+          # Only what is missing: Intel runners rebuild a long chain of formulae from source to upgrade.
+          for formula in libuv openssl@3 brotli zstd pkgconf; do
+            brew list --versions "$formula" >/dev/null || brew install "$formula"
+          done
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          printf '%s\n' 'Name: zlib' 'Description: macOS system zlib' 'Version: 1.2.12' 'Libs: -lz' > "$RUNNER_TEMP/pkgconfig/zlib.pc"
+          printf 'PKG_CONFIG_PATH=%s\n' "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
+          # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
-          PKG_CONFIG_PATH: /opt/homebrew/opt/openssl@3/lib/pkgconfig:/usr/local/opt/openssl@3/lib/pkgconfig
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           cargo test --locked
           make porffor-deps
@@ -215,10 +250,46 @@ jobs:
             dist/hexu-server-${{ matrix.host }}.sha256
           if-no-files-found: error
 
+  check:
+    name: Install and start hexu-server (${{ matrix.label }})
+    needs: [linux, windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: Linux x64, runner: ubuntu-24.04, host: linux-x64, exe: "" }
+          - { label: Windows x64, runner: windows-2025, host: windows-x64, exe: .exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hexu-server-release-required-${{ matrix.host }}
+          path: release
+      - name: Install the server and start every plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI: hexu-${{ matrix.host }}${{ matrix.exe }}
+          SERVER: hexu-server-${{ matrix.host }}${{ matrix.exe }}
+        run: |
+          gh release download --repo maci0/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
+          (cd cli && sha256sum --check "$CLI.sha256")
+          chmod +x "cli/$CLI" "release/$SERVER"
+          node scripts/check-release.ts "cli/$CLI" "release/$SERVER"
+
   publish:
     name: Publish hexu-server GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux, windows]
+    needs: [linux, windows, check]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
