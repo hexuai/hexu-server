@@ -1,5 +1,9 @@
 # Repository rules (`hexu-server`)
 
+## Shipped LLM Prompts
+
+Every prompt, skill, system instruction, and tool/schema description shipped to an LLM MUST use the absolute fewest words possible without degrading meaning, accuracy, constraints, or edge-case safety.
+
 ## Tooling, packaging, and safety
 
 - Build and test the Rust launcher `--locked` (`gust cargo test --locked -j 64`).
