@@ -130,13 +130,11 @@ jobs:
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: ./.github/actions/release-build-tools
-        with:
-          core: ${{ matrix.part == 'cli' && 'true' || 'false' }}
       - name: Identify compatible core builds
         id: core-key
         env:
           PASEO_COMMIT: ${{ needs.sources.outputs.paseo }}
-          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'Cargo.*', 'build.rs', 'src/**', 'scripts/**', 'porffor/**', 'porffor-revision', 'deps/**', '.github/actions/release-build-tools/action.yml') }}
+          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'porffor/**', 'porffor-revision', 'deps/**', 'scripts/stage-gateway.ts', 'scripts/static-libs.sh', 'scripts/zig-cc.sh', 'scripts/transcribe-release.ts') }}
         run: |
           key=$({
             printf '%s\n' "$PASEO_COMMIT" "$RELEASE_INPUTS" "$TRANSCRIBE_TAG"
@@ -171,9 +169,6 @@ jobs:
           fi
           make porffor-deps
           make "release-core-$PART"
-          if [[ "$PART" == cli ]]; then
-            cp dist/licenses-linux-x64.txt builds/release-core/
-          fi
           mkdir -p core-artifact
           tar -C builds/release-core -cf - . | zstd -q -3 -T2 -o "core-artifact/$PART.tar.zst"
           (cd core-artifact && sha256sum "$PART.tar.zst" > "$PART.tar.zst.sha256")
@@ -243,7 +238,6 @@ jobs:
               tar --zstd -xf "$part.tar.zst" -C ../builds/release-core
             done
           )
-          mv builds/release-core/licenses-linux-x64.txt dist/
       - name: Build and verify hexu-server-linux-x64
         env:
           HEXU_PLUGIN_CACHE_ONLY: "1"
