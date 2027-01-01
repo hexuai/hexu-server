@@ -2,7 +2,7 @@
 // Precompiles both:
 //   1. Client UI AOT shared libraries into `<release>/aot-plugins/` (.so / .dll / .dylib + .sha256)
 //   2. Server native sidecar executables into `<release>/plugin-runtime/prebuilt/` (.plugin / .plugin.exe)
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -19,9 +19,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, homedir, totalmem } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildOrRestore, type PluginArtifactCache } from "./plugin-precompile-cache.ts";
 
 const builder = fileURLToPath(new URL("./build-porffor-plugin-so.mjs", import.meta.url));
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -182,33 +183,83 @@ export function nativeServerExecutableName(
   return `${key.slice(0, 32)}.plugin${exe}`;
 }
 
+function runCompiler(args: string[], options: SpawnOptions): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { ...options, stdio: "inherit" });
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Plugin compiler failed (${signal ?? code}): ${args.join(" ")}`));
+    });
+  });
+}
+
 function compileClient(entry: string, output: string) {
-  execFileSync(process.execPath, [builder, entry, output, "--portable"], {
-    stdio: "inherit",
+  return runCompiler([builder, entry, output, "--portable"], {
     env: { ...process.env, PORFFOR_BUNDLE_ONLY: "0" },
   });
 }
 
-export function precompileBundledPlugins(
+function defaultJobs(): number {
+  const cpus = availableParallelism();
+  const memory = process.constrainedMemory?.() || totalmem();
+  return Math.max(1, Math.min(4, Math.floor(cpus / 2), Math.floor(memory / (4 * 1024 ** 3))));
+}
+
+async function runWorkers<T>(
+  items: T[],
+  jobs: number,
+  work: (item: T, worker: number) => Promise<void>,
+): Promise<void> {
+  const pending = items.values();
+  let failed = false;
+  async function worker(index: number) {
+    for (const item of pending) {
+      if (failed) return;
+      try {
+        await work(item, index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  }
+  const results = await Promise.allSettled(
+    Array.from({ length: Math.min(jobs, items.length) }, (_, index) => worker(index)),
+  );
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
+interface PrecompileOptions {
+  jobs?: number;
+  cache?: PluginArtifactCache;
+}
+
+export async function precompileBundledPlugins(
   release: string,
-  build: (entry: string, output: string) => void = compileClient,
+  build: (entry: string, output: string) => void | Promise<void> = compileClient,
   target: PluginBuildTarget = resolvePluginTarget(),
-): string[] {
+  options: PrecompileOptions = {},
+): Promise<string[]> {
   const plugins = join(release, "plugins");
   const out = join(release, "aot-plugins");
   mkdirSync(out, { recursive: true });
-  const built: string[] = [];
-  for (const id of readdirSync(plugins).sort()) {
+  const entries = readdirSync(plugins).sort().flatMap((id) => {
     const dir = join(plugins, id);
     const entry = findClientEntry(dir);
-    if (!entry) continue;
-    const key = clientLibraryName(id, sourceHash(dir), target);
+    return entry ? [{ id, dir, entry }] : [];
+  });
+  await runWorkers(entries, options.jobs ?? defaultJobs(), async ({ id, dir, entry }) => {
+    const digest = sourceHash(dir);
+    const key = clientLibraryName(id, digest, target);
     const library = join(out, key);
-    build(entry, library);
+    const started = performance.now();
+    const restored = await buildOrRestore(options.cache, `client:${key}`, library, () => build(entry, library));
     writeFileSync(library + ".sha256", sha256(library).toString("hex") + "\n");
-    built.push(id);
-  }
-  return built;
+    console.log(`Client plugin ${id}: ${restored ? "cache hit" : "compiled"} in ${((performance.now() - started) / 1000).toFixed(2)}s`);
+  });
+  return entries.map(({ id }) => id);
 }
 
 function loadEsbuildApi(runtimeDir: string) {
@@ -269,17 +320,17 @@ function findPorfforEntry(): string {
   throw new Error("Could not locate Porffor under .scratch/porffor/. Set PORF_ENTRY or run `make porffor-compiler`.");
 }
 
-function compileServerWithPorffor(
+async function compileServerWithPorffor(
   bundle: string,
   runtimeDir: string,
   workDir: string,
   outputPath: string,
   platform: NodeJS.Platform,
-): void {
+  jobs: number,
+): Promise<void> {
   const isWin = platform === "win32";
   const exe = isWin ? ".exe" : "";
   const porfEntry = findPorfforEntry();
-  const jobs = process.env.PORFFOR_JOBS || String(Math.max(1, Math.min(8, availableParallelism())));
 
   const dependencies = join(workDir, ".cache", "porffor", "deps");
   if (!existsSync(dependencies)) {
@@ -313,14 +364,14 @@ function compileServerWithPorffor(
     "-o",
     tempOut,
   ];
-  execFileSync(process.execPath, nodeArgs, {
+  await runCompiler(nodeArgs, {
     cwd: workDir,
-    stdio: "inherit",
     env: {
       ...process.env,
       HOME: workDir,
       USERPROFILE: workDir,
       TMPDIR: workDir,
+      ...(isWin ? { TMP: workDir, TEMP: workDir } : {}),
     },
   });
   if (!isWin) chmodSync(tempOut, 0o755);
@@ -328,10 +379,17 @@ function compileServerWithPorffor(
   copyFileSync(tempOut, outputPath);
 }
 
-export interface ServerPrecompileOptions {
+export interface ServerPrecompileOptions extends PrecompileOptions {
   target?: PluginBuildTarget;
   bundleServer?: (entryPath: string, runtimeDir: string) => Promise<string>;
-  compileServer?: (bundle: string, runtimeDir: string, workDir: string, outputPath: string, platform: NodeJS.Platform) => void;
+  compileServer?: (
+    bundle: string,
+    runtimeDir: string,
+    workDir: string,
+    outputPath: string,
+    platform: NodeJS.Platform,
+    jobs: number,
+  ) => void | Promise<void>;
 }
 
 export async function precompileBundledServerPlugins(
@@ -351,36 +409,108 @@ export async function precompileBundledServerPlugins(
   const prebuiltDir = join(runtimeDir, "prebuilt");
   mkdirSync(prebuiltDir, { recursive: true });
 
-  const workDir = mkdtempSync(join(tmpdir(), "hexu-server-plugins-"));
-  const built: string[] = [];
+  const ids: string[] = [];
+  const bundles = new Map<string, { id: string; bundle: string; output: string }>();
+  for (const id of readdirSync(pluginsDir).sort()) {
+    const entry = findServerEntry(join(pluginsDir, id));
+    if (!entry) continue;
+    const bundle = await bundleServer(entry, runtimeDir);
+    const fileName = nativeServerExecutableName(revision, bundle, target.platform);
+    const output = join(prebuiltDir, fileName);
+    if (!existsSync(output) && !bundles.has(fileName)) bundles.set(fileName, { id, bundle, output });
+    ids.push(id);
+  }
+  const requestedBudget = Number(process.env.PORFFOR_JOBS);
+  const budget = Number.isSafeInteger(requestedBudget) && requestedBudget > 0
+    ? requestedBudget
+    : Math.min(8, availableParallelism());
+  const workers = Math.max(1, Math.min(options.jobs ?? 1, bundles.size, budget));
+  const jobsPerWorker = Math.max(1, Math.floor(budget / workers));
+  const workDir = mkdtempSync(join(prebuiltDir, ".work-"));
   try {
-    for (const id of readdirSync(pluginsDir).sort()) {
-      const dir = join(pluginsDir, id);
-      const entry = findServerEntry(dir);
-      if (!entry) continue;
-      const bundle = await bundleServer(entry, runtimeDir);
-      const fileName = nativeServerExecutableName(revision, bundle, target.platform);
-      const output = join(prebuiltDir, fileName);
-      if (!existsSync(output)) {
-        compileServer(bundle, runtimeDir, workDir, output, target.platform);
-      }
-      built.push(id);
-    }
+    await runWorkers([...bundles.values()], workers, async ({ id, bundle, output }, worker) => {
+      const started = performance.now();
+      const digest = createHash("sha256").update(bundle).digest("hex");
+      const restored = await buildOrRestore(options.cache, `server:${digest}`, output, () =>
+        compileServer(bundle, runtimeDir, join(workDir, String(worker)), output, target.platform, jobsPerWorker),
+      );
+      console.log(`Server plugin ${id}: ${restored ? "cache hit" : "compiled"} in ${((performance.now() - started) / 1000).toFixed(2)}s`);
+    });
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
-  return built;
+  return ids;
 }
 
 async function main() {
   const releaseArg = process.argv[2];
   if (!releaseArg) throw new Error("usage: precompile-bundled-plugins.ts <staged-release>");
   const release = resolve(releaseArg);
-  const clients = precompileBundledPlugins(release);
+  const target = resolvePluginTarget();
+  const clientJobs = configuredJobs(process.env.HEXU_PLUGIN_JOBS, defaultJobs());
+  const serverJobs = configuredJobs(process.env.HEXU_SERVER_PLUGIN_JOBS, 1);
+  const revision = join(release, "plugin-runtime", "revision");
+  const hasRuntime = existsSync(revision);
+  const cache = hasRuntime ? pluginCache(release, target, readFileSync(revision, "utf8")) : undefined;
+  const started = performance.now();
+  const clients = await precompileBundledPlugins(release, compileClient, target, { jobs: clientJobs, cache });
   console.log(`precompiled ${clients.length} bundled client plugins: ${clients.join(", ")}`);
-  if (existsSync(join(release, "plugin-runtime", "revision"))) {
-    const servers = await precompileBundledServerPlugins(release);
+  if (hasRuntime) {
+    const servers = await precompileBundledServerPlugins(release, { jobs: serverJobs, cache, target });
     console.log(`precompiled ${servers.length} bundled server plugins: ${servers.join(", ")}`);
+  }
+  console.log(`Bundled plugin precompilation: ${((performance.now() - started) / 1000).toFixed(2)}s (client workers: ${clientJobs}, server workers: ${serverJobs})`);
+}
+
+function configuredJobs(value: string | undefined, fallback: number): number {
+  const requested = Number(value);
+  return Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, availableParallelism()) : fallback;
+}
+
+function pluginCache(release: string, target: PluginBuildTarget, revision: string): PluginArtifactCache | undefined {
+  const root = process.env.HEXU_PLUGIN_CACHE_DIR ?? join(homedir(), ".cache", "hexu-server", "plugins");
+  if (!root) return undefined;
+  try {
+    const versionOf = (program: string, args = ["--version"]) =>
+      execFileSync(program, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const compiler = target.os === "linux"
+      ? versionOf(process.env.ZIG || "zig", ["version"])
+      : versionOf(process.env.CC || "clang");
+    const platformInputs = target.os === "windows"
+      ? versionOf("pkg-config", ["--modversion", "libuv", "openssl", "libzstd", "libbrotlienc", "libbrotlidec", "zlib", "sqlite3"])
+      : target.os === "macos" ? versionOf("xcrun", ["--show-sdk-version"]) : "";
+    const repoFiles = [
+      "Makefile",
+      "porffor-revision",
+      "scripts/zig-cc.sh",
+      "scripts/static-libs.sh",
+      "scripts/build-porffor-plugin-so.mjs",
+      "scripts/precompile-bundled-plugins.ts",
+      "scripts/plugin-precompile-cache.ts",
+      "deps/pty/pty.c",
+    ];
+    const paseoDir = resolve(process.env.HEXU_PASEO_DIR || join(repoRoot, "..", "hexu-paseo"));
+    const environment = [
+      "CC_FLAGS", "CC_LIBS", "ZIG_TARGET", "PORFFOR_PLUGIN_OPT", "MACOSX_DEPLOYMENT_TARGET", "SDKROOT",
+    ].map((key) => process.env[key]?.replaceAll(repoRoot, "$REPO") ?? "");
+    const runtimeEsbuild = join(release, "plugin-runtime", `esbuild${target.exe}`);
+    const inputs = [
+      target, revision, process.version, compiler, platformInputs, environment,
+      sourceHash(join(repoRoot, "scripts", "plugin-host")),
+      sourceHash(join(repoRoot, "deps", "static")),
+      sourceHash(join(repoRoot, "porffor", "patches")),
+      ...repoFiles.map((relative) => sha256(join(repoRoot, relative)).toString("hex")),
+      sha256(join(paseoDir, "package-lock.json")).toString("hex"),
+      sha256(runtimeEsbuild).toString("hex"),
+    ];
+    if (process.env.ESBUILD_BINARY_PATH) {
+      inputs.push(sha256(process.env.ESBUILD_BINARY_PATH).toString("hex"));
+    }
+    const fingerprint = createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+    return { root, fingerprint, previousRoot: process.env.HEXU_PLUGIN_CACHE_PREVIOUS };
+  } catch (error) {
+    console.warn(`Plugin cache unavailable: ${error}`);
+    return undefined;
   }
 }
 
