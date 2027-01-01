@@ -70,6 +70,29 @@ exit 42"#,
 }
 
 #[tokio::test]
+async fn version_distinguishes_the_gateway_release_from_the_backend_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = dir.path().join("hexu-paseo");
+    script(&backend, "test \"$1\" = --version && echo 0.23.3");
+    let gateway = command(dir.path()).arg("--version").output().await.unwrap();
+    let tag = option_env!("HEXU_SERVER_RELEASE_TAG").filter(|tag| !tag.is_empty());
+    assert!(gateway.status.success(), "{gateway:?}");
+    assert_eq!(String::from_utf8_lossy(&gateway.stdout).trim(), tag.unwrap_or("0.23.3"));
+
+    let alias = dir.path().join("paseo");
+    std::os::unix::fs::symlink("hexu-server", &alias).unwrap();
+    let alias_output = Command::new(alias).arg("--version").env_clear().output().await.unwrap();
+    assert!(alias_output.status.success(), "{alias_output:?}");
+    assert_eq!(alias_output.stdout, b"0.23.3\n");
+
+    script(&backend, "echo 'backend could not start' >&2; exit 42");
+    let failure = command(dir.path()).arg("--version").output().await.unwrap();
+    assert_eq!(failure.status.code(), Some(42));
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    assert_eq!(failure.stderr, b"backend could not start\n");
+}
+
+#[tokio::test]
 async fn foreground_help_describes_the_gateway_without_a_backend() {
     let dir = tempfile::tempdir().unwrap();
     for command_name in ["daemon run", "serve"] {

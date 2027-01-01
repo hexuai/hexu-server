@@ -12,7 +12,7 @@ curl -fsSL https://hexu.ai/install.sh | sh
 
 On Windows, use the [guided installer](https://github.com/hexuai/hexu#windows-x64).
 
-For a standalone download, choose the `hexu-server-<os>-<arch>` artifact for your platform from [server releases](https://github.com/hexuai/hexu-server/releases).
+For a standalone download, use the newest [server release](https://github.com/hexuai/hexu-server/releases) that contains the `hexu-server-<os>-<arch>` binary for your platform. Verify it against the matching `.sha256` file from that release. macOS files can arrive after Linux and Windows files.
 
 ## Run
 
@@ -21,7 +21,7 @@ For a standalone download, choose the `hexu-server-<os>-<arch>` artifact for you
 | `hexu-server daemon run` | Run the service in the foreground |
 | `hexu-server daemon run --help` | Show foreground listener and daemon-home options |
 | `hexu-server --help` | List backend commands |
-| `hexu-server --version` | Print the gateway release tag on tagged builds |
+| `hexu-server --version` | Print the gateway release tag on tagged builds. Releases through v1.0.5 print the bundled backend version |
 | `--unpack=./release` on a downloaded release executable | Extract the bundle to a new directory |
 
 The default address, `127.0.0.1:6767`, is reachable from this computer.

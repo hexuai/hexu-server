@@ -58,6 +58,8 @@ The launcher uses `HEXU_SERVER_DIR` when set. Its defaults are `$XDG_DATA_HOME/h
 
 The [release workflow](../.github/workflows/release.yml) pins `HEXU_PASEO_COMMIT` to a revision of `hexu-paseo` on `0.23.3-hexu`. Each server tag records its own backend revision independently of the server version.
 
+Tagged gateway builds pass their release identifier to the backend as `HEXU_SERVER_RELEASE_TAG`. The backend advertises it as the optional `hexuTag` field in the `server_info` greeting. The greeting's `version` field still reports the bundled Paseo version.
+
 ## Bundle ownership
 
 | Component | Role |
