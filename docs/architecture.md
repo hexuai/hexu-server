@@ -81,3 +81,19 @@ flowchart LR
 The event bus will route decrypted frames and events across backends. The built-in, opt-in Parquet sink will reuse the Rust writer so each backend can record through the same path without a manual `cargo install` or a TypeScript plugin build. Moving native plugins and Hexu services into the gateway will reduce the maintenance diff in the Paseo fork.
 
 See the [platform roadmap](https://github.com/maci0/hexu/blob/main/docs/roadmap.md) for the release sequence.
+
+### Listener configuration and projection interface
+
+Set `HEXU_GATEWAY_PUBLIC_URL` on the server process to declare the external
+origin. Startup validates it and reports it in the server log. Use an HTTPS
+origin such as `https://daemon.example.com` or a loopback HTTP origin for local
+testing. Paths, user information, queries, and fragments are rejected. The
+origin is independent of the bind address configured by `--listen` or
+`PASEO_LISTEN`. It does not enable a proxy, change admission, or alter pairing links.
+Keep the v1.0 loopback listener local.
+
+The Rust `projection` module accepts session upserts and removals from a
+scoped, authorized producer. Subscribers receive a consistent snapshot and
+subsequent changes in revision order. On lag, a revision mismatch, or
+reconnect, start from a new snapshot. The transparent forwarding path has no
+session event source attached to this interface.

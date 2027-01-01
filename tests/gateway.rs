@@ -336,3 +336,16 @@ async fn benchmark() {
     }
     server.stop(Signal::TERM).await;
 }
+
+#[tokio::test]
+async fn rejects_invalid_public_url_before_launching_backend() {
+    let home = tempfile::tempdir().unwrap();
+    let output = command(home.path())
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("HEXU_GATEWAY_PUBLIC_URL", "http://daemon.example.com")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("HEXU_GATEWAY_PUBLIC_URL"));
+}

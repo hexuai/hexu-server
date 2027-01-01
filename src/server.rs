@@ -1,6 +1,7 @@
 //! The unpacked service. The payload launcher in main.rs runs this binary.
 mod backend;
 mod gateway;
+mod listener_config;
 
 use std::{env, io, process::Command};
 
@@ -31,11 +32,15 @@ fn run() -> io::Result<i32> {
     };
 
     let launch = Launch::parse(exe, options)?;
+    let listener = listener_config::ListenerConfig::from_env(launch.listen()?)?;
+    if let Some(url) = listener.public_url {
+        eprintln!("hexu-server: configured public URL {url}");
+    }
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(gateway::run::<PaseoBackend>(launch.listen()?, launch))
+        .block_on(gateway::run::<PaseoBackend>(listener.bind, launch))
 }
 
 fn passthrough(cmd: &mut Command) -> io::Result<i32> {
