@@ -1,0 +1,50 @@
+name: Linux bundled plugin benchmark
+on:
+  push:
+    branches: [tempo/linux-plugin-benchmark]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu-paseo
+          ref: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu
+          ref: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
+          path: .deps/hexu
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Install compiler and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential patch cmake zstd pkg-config unzip
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          echo '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig-x86_64-linux-0.17.1.tar.xz' | sha256sum -c -
+          tar -xf zig-x86_64-linux-0.17.1.tar.xz
+          curl -fsSLO https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip
+          echo 'a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e  bun-linux-x64.zip' | sha256sum -c -
+          unzip -oq bun-linux-x64.zip
+          printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Verify cache keys, artifact integrity and worker isolation
+        run: bun test scripts/precompile-bundled-plugins.test.ts
+      - name: Prepare the pinned plugin release inputs
+        run: bash scripts/rehearse-linux-plugins.sh prepare
+      - name: Compile the full plugin set with two workers
+        run: bash scripts/rehearse-linux-plugins.sh cold
+      - name: Restore every compiled plugin into a fresh package
+        run: bash scripts/rehearse-linux-plugins.sh warm
