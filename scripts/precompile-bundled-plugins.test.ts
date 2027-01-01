@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   bundleServerEntry,
+  buildSharedBoardHelper,
   clientLibraryName,
   findClientEntry,
   nativeServerExecutableName,
@@ -236,6 +237,16 @@ test("server workers use separate workspaces and reuse identical bundles in a fr
   expect(workspaces.size).toBe(2);
   await packageServer();
   expect(starts).toBe(2);
+});
+
+test("skips absent Shared Board and rejects a missing helper module when staged", () => {
+  const release = fixture();
+  const plugins = join(release, "plugins");
+  buildSharedBoardHelper(release, plugins);
+  expect(existsSync(join(release, "plugin-runtime"))).toBe(false);
+  mkdirSync(join(plugins, "shared-board"), { recursive: true });
+  writeFileSync(join(plugins, "shared-board", "paseo-plugin.json"), "{}");
+  expect(() => buildSharedBoardHelper(release, plugins)).toThrow();
 });
 
 test("precompiles staged server plugins into plugin-runtime/prebuilt with hexu-paseo cache keys", async () => {

@@ -18,7 +18,7 @@ env:
   # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
   # a commit of maci0/hexu-paseo 0.23.2-tp, one of maci0/hexu main, and a transcribe.cpp release.
   HEXU_PASEO_COMMIT: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
-  HEXU_PLUGINS_COMMIT: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
+  HEXU_PLUGINS_COMMIT: 7c443f9e89b6b635b4432680d3fb39649cd5718f
   TRANSCRIBE_TAG: v0.6.0
 
 permissions:
@@ -53,6 +53,11 @@ jobs:
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: hashFiles('.deps/hexu/plugins/shared-board/transport/go.mod') != ''
+        with:
+          go-version: "1.27.5"
+          cache: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
@@ -175,6 +180,11 @@ jobs:
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: hashFiles('.deps/hexu/plugins/shared-board/transport/go.mod') != ''
+        with:
+          go-version: "1.27.5"
+          cache: false
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: CLANG64
@@ -266,6 +276,11 @@ jobs:
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: hashFiles('.deps/hexu/plugins/shared-board/transport/go.mod') != ''
+        with:
+          go-version: "1.27.5"
+          cache: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'

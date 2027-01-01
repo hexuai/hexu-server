@@ -7,6 +7,7 @@
 - Node.js 24+, Zig 0.17.1 on Linux, CMake, Zstd, and Python 3 for native backend builds.
 - A sibling [hexu-paseo](https://github.com/maci0/hexu-paseo/tree/0.23.2-tp) checkout at the release's backend revision. Set `HEXU_PASEO_DIR` to use a different location.
 - A sibling [hexu](https://github.com/maci0/hexu) checkout for bundled plugins. Set `HEXU_PLUGINS_DIR` to point to a different checkout's `plugins/` directory.
+- Go 1.27.5 for the Shared Board helper. Packaging builds it from `shared-board/transport` beside the native plugin in `plugin-runtime/prebuilt/`. Other plugin sets skip it.
 
 ## Build and test
 
