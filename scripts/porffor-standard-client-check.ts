@@ -1,6 +1,6 @@
 /**
  * End-to-end compatibility check for standard Paseo clients connecting to a native
- * Porffor `hexud` daemon in an isolated PASEO_HOME:
+ * Porffor `hexu-server` daemon in an isolated PASEO_HOME:
  *
  * 1. Stock `@getpaseo/client` direct JSON WebSocket (without the `hexu` subprotocol)
  * 2. Stock Node `paseo` CLI (`packages/cli/bin/paseo`) against the running native daemon
@@ -824,7 +824,7 @@ async function main(): Promise<void> {
   const switching = process.argv[2] === "--switch";
   const binaryArg = process.argv[switching ? 3 : 2];
   if (!binaryArg) {
-    throw new Error("Usage: porffor-standard-client-check.ts [--switch] <path-to-hexud>");
+    throw new Error("Usage: porffor-standard-client-check.ts [--switch] <path-to-hexu-server>");
   }
   const candidate = path.resolve(binaryArg);
   const stockCliBin = path.resolve("packages/cli/bin/paseo");

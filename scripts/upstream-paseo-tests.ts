@@ -275,7 +275,7 @@ Runs the upstream Paseo local CLI suite against a native Porffor binary (or pars
 captured run) and writes a Shields.io endpoint badge JSON file.
 
 Options:
-  --cli <path>          Path to native hexud binary (defaults to PASEO_TEST_CLI or PORFFOR_TEST_CLI)
+  --cli <path>          Path to native hexu-server binary (defaults to PASEO_TEST_CLI or PORFFOR_TEST_CLI)
   --paseo-dir <path>    Path to the hexu-paseo checkout (default: HEXU_PASEO_DIR or ../hexu-paseo)
   --badge-out <path>    Output path for Shields.io JSON (default: docs/badges/upstream-paseo-tests.json)
   --summary-out <path>  Optional output path for full test summary JSON
