@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { on, once } from "node:events";
 import { existsSync } from "node:fs";
@@ -7,6 +7,23 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { waitForGateway } from "./gateway-test-readiness.ts";
+
+test("the packaged UI compiler builds a plugin without a checkout", { timeout: 120_000 }, async () => {
+  const root = await mkdtemp("/tmp/hexu-ui-compiler-");
+  try {
+    const release = join(root, "release");
+    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root };
+    execFileSync(resolve(process.env.HEXU_RELEASE_BINARY!), [`--unpack=${release}`], { env, cwd: root, timeout: 20_000 });
+    const entry = join(release, "plugins/manager/index.client.tsx");
+    const library = join(root, "manager.so");
+    const built = spawnSync(process.execPath, [join(release, "plugin-runtime/build-porffor-plugin-so.mjs"), entry, library],
+      { cwd: root, encoding: "utf8", env });
+    assert.equal(built.status, 0, built.stderr);
+    assert.ok((await readFile(library)).includes("paseo_plugin_eval"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("packaged alias plugin starts with the native compiler disabled", { timeout: 90_000 }, async (t) => {
   const artifact = resolve(process.env.HEXU_RELEASE_BINARY!);

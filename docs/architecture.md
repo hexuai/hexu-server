@@ -50,6 +50,7 @@ The [release workflow](../.github/workflows/release.yml) pins `HEXU_PASEO_COMMIT
 | `hexu-paseo-terminal-worker`, `libhexu-paseo-pty` | Terminal isolation and PTY support |
 | `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `libhexu-paseo-sherpa` | Speech processing |
 | `hexu-paseo-plugin-compiler` | Native plugin compiler sidecar |
+| `plugin-runtime/build-porffor-plugin-so.mjs` | Compiler for plugin UIs, which hexu-ui runs with Node.js. It uses `esbuild` and `porf` of the same folder and the C compiler of the computer |
 | Bundled plugins | First-party extensions from the umbrella repository |
 
 Upstream interop markers (`--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain part of the Paseo compatibility surface.

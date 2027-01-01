@@ -59,6 +59,8 @@ porffor-package: $(if $(PORFFOR_PREPARED_CORE),gateway,porffor-web-ui)
 	    cp "$$licenses/zlib/LICENSE" "$$dest/licenses/zlib-LICENSE"; \
 	    if [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
 	  fi; \
+	  runtime_native=$$($(if $(EXE),cygpath -m "$$dest/plugin-runtime",printf '%s' "$$dest/plugin-runtime")); \
+	  $(NODE) "$(ROOT_NATIVE)/scripts/stage-plugin-ui-compiler.ts" "$$runtime_native"; \
 	  if [ -d "$(PLUGINS_DIR)" ]; then \
 	    dest_native=$$($(if $(EXE),cygpath -m "$$dest",printf '%s' "$$dest")); \
 	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \

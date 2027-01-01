@@ -33,7 +33,14 @@ if (!inputPath || !outputPath) {
   process.exit(1);
 }
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(scriptDir, "..");
+// An installed release has this script in plugin-runtime, beside the programs that it needs.
+const exe = process.platform === "win32" ? ".exe" : "";
+function bundled(name) {
+  const file = path.join(scriptDir, name + exe);
+  return fs.existsSync(file) ? file : null;
+}
 const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(repoRoot, "..", "hexu-paseo"));
 
 function resolveTarget(spec) {
@@ -65,10 +72,14 @@ function resolveTarget(spec) {
   return resolved;
 }
 
-function findPorfforEntry() {
+/** The command that runs Porffor. */
+function findPorffor() {
+  const onNode = (entry) => [process.execPath, "--experimental-import-text", entry];
   if (process.env.PORF_ENTRY && fs.existsSync(process.env.PORF_ENTRY)) {
-    return process.env.PORF_ENTRY;
+    return onNode(process.env.PORF_ENTRY);
   }
+  const native = bundled("porf");
+  if (native) return [native];
   const base = path.join(repoRoot, ".scratch", "porffor");
   if (fs.existsSync(base)) {
     const dirs = fs
@@ -79,7 +90,7 @@ function findPorfforEntry() {
       })
       .filter(Boolean)
       .sort((a, b) => b.mtime - a.mtime);
-    if (dirs.length > 0) return dirs[0].full;
+    if (dirs.length > 0) return onNode(dirs[0].full);
   }
   throw new Error("Could not locate Porffor under .scratch/porffor/. Run `make porffor-compiler` first.");
 }
@@ -90,6 +101,7 @@ function findEsbuild() {
   const nativeSubpath = isWin ? "esbuild.exe" : path.join("bin", "esbuild");
   const candidates = [
     process.env.ESBUILD_BINARY_PATH,
+    bundled("esbuild"),
     path.join(paseoDir, "node_modules", nativePkg, nativeSubpath),
     path.join(repoRoot, "work", "paseo", "node_modules", nativePkg, nativeSubpath),
     path.join(paseoDir, "node_modules", ".bin", isWin ? "esbuild.exe" : "esbuild"),
@@ -105,11 +117,22 @@ function findEsbuild() {
   throw new Error(`esbuild not found in PATH or ${path.join(paseoDir, "node_modules", nativePkg, nativeSubpath)}`);
 }
 
+/** The first C compiler that starts. */
+function findCc(names) {
+  for (const name of process.env.CC ? [process.env.CC] : names) {
+    try {
+      execFileSync(name, ["--version"], { stdio: "ignore" });
+      return name;
+    } catch {}
+  }
+  throw new Error(`Compiling a plugin needs a C compiler. Install ${names.at(-1)} and try again.`);
+}
+
 const target = resolveTarget(targetOverride);
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-porf-so-"));
 
 try {
-  const hostDir = path.join(repoRoot, "scripts", "plugin-host");
+  const hostDir = path.join(scriptDir, "plugin-host");
   const sdkPath = path.join(hostDir, "paseo.js");
 
   // If the plugin entry is a self-wrapped `new Function("require", "module", "exports", "<cjs>")`
@@ -213,13 +236,13 @@ try {
   }
 
   // 2. Compile bundled JS -> C via Porffor.
-  const porfEntry = findPorfforEntry();
+  const [porffor, ...porfforArgs] = findPorffor();
   const rawPorfC = path.join(tmpDir, "porf_raw.c");
   const rawFd = fs.openSync(rawPorfC, "w");
   try {
     execFileSync(
-      process.execPath,
-      ["--experimental-import-text", porfEntry, "c", "--compress-data", bundleJs],
+      porffor,
+      [...porfforArgs, "c", "--compress-data", bundleJs],
       { stdio: ["ignore", rawFd, "inherit"] },
     );
   } finally {
@@ -512,7 +535,7 @@ void paseo_plugin_free(char* ptr) {
     const zigArch = target.arch === "arm64" ? "aarch64" : "x86_64";
     const cross = process.platform !== "linux" || (process.arch === "arm64" ? "arm64" : "x64") !== target.arch;
     const useZig = portable || cross;
-    cc = useZig ? (process.env.ZIG || "zig") : (process.env.CC || "cc");
+    cc = useZig ? (process.env.ZIG || "zig") : findCc(["cc", "gcc", "clang"]);
     if (useZig) {
       ccPrefix = [
         "cc",
@@ -552,7 +575,7 @@ void paseo_plugin_free(char* ptr) {
         ...(opt === "-Oz" ? ["-Xclang", "-Oz"] : []),
       ];
     } else {
-      cc = process.env.CC || "clang";
+      cc = findCc(["clang"]);
       if (portable) {
         ccPrefix = ["-march=x86-64", "-mtune=generic"];
       }
@@ -569,7 +592,7 @@ void paseo_plugin_free(char* ptr) {
     ];
   } else if (target.os === "darwin") {
     const darwinArch = target.arch === "arm64" ? "arm64" : "x86_64";
-    cc = process.env.CC || "clang";
+    cc = findCc(["clang"]);
     if (portable) {
       ccPrefix = [
         "-mmacosx-version-min=13.0",

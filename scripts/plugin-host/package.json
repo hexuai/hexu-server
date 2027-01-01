@@ -1,0 +1,4 @@
+{
+  "private": true,
+  "description": "Ends esbuild's search for a package.json, as the one of an installed release sets \"type\": \"module\"."
+}

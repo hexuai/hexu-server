@@ -46,6 +46,7 @@ gust cargo test --locked -j 64 --release -p hexu-server --test gateway benchmark
 | `src/gateway.rs` | Tokio listener, forwarding, and shutdown handling |
 | `src/backend/mod.rs` | `Backend` lifecycle contract |
 | `src/backend/paseo.rs` | `PaseoBackend`, sibling supervisor, and worker endpoint |
+| `scripts/build-porffor-plugin-so.mjs`, `scripts/plugin-host/` | Compile plugin UIs for hexu-ui. `scripts/stage-plugin-ui-compiler.ts` adds both to `plugin-runtime/` of the package |
 | `launcher/Cargo.toml`, `src/main.rs` | `hexu-server-launcher` package and extraction entry point |
 | `scripts/stage-gateway.ts`, `porffor/gateway.patch` | Stage native compiler inputs and apply the gateway adapter patch to those copies |
 
