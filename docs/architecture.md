@@ -37,7 +37,7 @@ The Rust `Backend` trait defines how the gateway starts, locates, checks, reload
 
 The launcher uses `HEXU_SERVER_DIR` when set. Its defaults are `$XDG_DATA_HOME/hexu-server` or `~/.local/share/hexu-server` on Unix and `%LOCALAPPDATA%/hexu-server` on Windows. `HEXUD_DIR` remains a migration fallback.
 
-The server release tag is `hexu-server-v1.0.0`. The bundled backend comes from the `0.23.2-tp` branch of `hexu-paseo`. A server release selects a backend revision independently of the server version.
+The [release workflow](../.github/workflows/release.yml) pins `HEXU_PASEO_COMMIT` to a revision of `hexu-paseo` on `0.23.3-hexu`. Each server tag records its own backend revision independently of the server version.
 
 ## Bundle ownership
 
