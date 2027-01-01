@@ -139,13 +139,16 @@ endef
 patches:
 	$(call apply_node_mod_patches,$(NODE_MOD_PATCH_DIR))
 
-backend-build: $(PASEO)/package.json
+.PHONY: backend-sdk
+backend-sdk: $(PASEO)/package.json
 	cd $(PASEO) && { $(NPM) run build --workspace=@getpaseo/protocol & protocol=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/relay & relay=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/highlight & highlight=$$!; \
 	  wait $$protocol && wait $$relay && wait $$highlight; }
 	cd $(PASEO) && $(NPM) run build:only --workspace=@getpaseo/client
 	cd $(PASEO) && $(NPM) run build --workspace=@getpaseo/plugin
+
+backend-build: backend-sdk
 	cd $(PASEO) && $(NPM) run build --workspace=@getpaseo/server
 	cd "$(PASEO)" && $(NPM) run postinstall
 
@@ -336,9 +339,21 @@ porffor-plugin-runtime: porffor-build
 	$(MAKE) porffor-plugin-sdk
 	cp "$(BUILD_DIR)/runtime-bin/"* "$(PLUGIN_RUNTIME)/"
 
-porffor-plugin-shard: porffor-build
-	test -n "$$HEXU_PLUGIN_SHARD"
+# Planning needs the exact SDK revision and esbuild, but no native compiler output.
+.PHONY: porffor-plugin-plan
+porffor-plugin-plan: porffor-patches backend-sdk
+	cd "$(PASEO)" && $(NPM) run postinstall
 	$(MAKE) porffor-plugin-sdk
+	$(MAKE) porffor-staged-plugins HEXU_PLUGIN_PLAN=1
+
+porffor-plugin-shard: porffor-compiler porffor-patches backend-sdk
+	test -n "$$HEXU_PLUGIN_JOB"
+	cd "$(PASEO)" && $(NPM) run postinstall
+	$(MAKE) porffor-plugin-sdk
+	$(MAKE) porffor-staged-plugins
+
+.PHONY: porffor-staged-plugins
+porffor-staged-plugins:
 	$(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$(if $(EXE),$(shell cygpath -m "$(PLUGINS_DIR)"),$(PLUGINS_DIR))" "$(BUILD_DIR_NATIVE)/porffor/plugins"
 	$(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$(BUILD_DIR_NATIVE)/porffor"
 

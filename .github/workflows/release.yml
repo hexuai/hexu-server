@@ -62,7 +62,6 @@ jobs:
     with:
       host: linux-x64
       runners: ${{ vars.HEXU_SORTIE_RUNNER == '1' && '["self-hosted","Linux","X64","sortie"]' || '["ubuntu-24.04"]' }}
-      shards: '[0,1,2,3,4]'
       cache_run: ${{ inputs.cache_run || '' }}
       paseo: ${{ needs.sources.outputs.paseo }}
       plugins: ${{ needs.sources.outputs.plugins }}
@@ -77,28 +76,34 @@ jobs:
     with:
       host: windows-x64
       runners: ${{ '["windows-2025"]' }}
-      shards: '[0,1,2,3]'
       cache_run: ${{ inputs.cache_run || '' }}
       paseo: ${{ needs.sources.outputs.paseo }}
       plugins: ${{ needs.sources.outputs.plugins }}
 
-  plugins-macos:
+  plugins-macos-arm64:
     needs: sources
     if: inputs.linux_only != true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: darwin-arm64, runner: [macos-15] }
-          - { host: darwin-x64, runner: [macos-15-intel] }
     uses: ./.github/workflows/release-plugin-shards.yml
     permissions:
       contents: read
       actions: read
     with:
-      host: ${{ matrix.host }}
-      runners: ${{ toJSON(matrix.runner) }}
-      shards: '[0,1]'
+      host: darwin-arm64
+      runners: '["macos-15"]'
+      cache_run: ${{ inputs.cache_run || '' }}
+      paseo: ${{ needs.sources.outputs.paseo }}
+      plugins: ${{ needs.sources.outputs.plugins }}
+
+  plugins-macos-x64:
+    needs: sources
+    if: inputs.linux_only != true
+    uses: ./.github/workflows/release-plugin-shards.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      host: darwin-x64
+      runners: '["macos-15-intel"]'
       cache_run: ${{ inputs.cache_run || '' }}
       paseo: ${{ needs.sources.outputs.paseo }}
       plugins: ${{ needs.sources.outputs.plugins }}
@@ -217,11 +222,11 @@ jobs:
       - name: Download plugin shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: hexu-plugin-shard-linux-x64-*
+          pattern: hexu-plugin-shard-linux-x64-${{ needs.plugins-linux.outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify and merge server plugin cache records
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" 5
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ needs.plugins-linux.outputs.count }}"
       - name: Download Linux core components
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -309,11 +314,11 @@ jobs:
       - name: Download plugin shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: hexu-plugin-shard-windows-x64-*
+          pattern: hexu-plugin-shard-windows-x64-${{ needs.plugins-windows.outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify and merge server plugin cache records
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" 4
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ needs.plugins-windows.outputs.count }}"
       - name: Build and verify hexu-server-windows-x64.exe
         env:
           HEXU_PLUGIN_CACHE_ONLY: "1"
@@ -336,7 +341,7 @@ jobs:
       - *save_plugin_cache
 
   macos:
-    needs: [sources, plugins-macos]
+    needs: [sources, plugins-macos-arm64, plugins-macos-x64]
     if: ${{ !cancelled() && inputs.linux_only != true && needs.sources.result == 'success' }}
     permissions:
       contents: read
@@ -383,11 +388,11 @@ jobs:
       - name: Download plugin shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: hexu-plugin-shard-${{ matrix.host }}-*
+          pattern: hexu-plugin-shard-${{ matrix.host }}-${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.generation || needs.plugins-macos-x64.outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify and merge server plugin cache records
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" 2
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.count || needs.plugins-macos-x64.outputs.count }}"
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
           HEXU_PLUGIN_CACHE_ONLY: "1"

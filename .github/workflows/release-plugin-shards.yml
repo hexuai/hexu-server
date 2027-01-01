@@ -1,4 +1,4 @@
-name: Precompile release server plugins
+name: Precompile release plugins
 
 on:
   workflow_call:
@@ -7,9 +7,6 @@ on:
         type: string
         required: true
       runners:
-        type: string
-        required: true
-      shards:
         type: string
         required: true
       cache_run:
@@ -22,16 +19,22 @@ on:
         type: string
         required: true
 
+    outputs:
+      count:
+        value: ${{ jobs.plan.outputs.count }}
+      generation:
+        value: ${{ jobs.plan.outputs.generation }}
+
 jobs:
-  compile:
-    name: ${{ inputs.host }} plugin shard ${{ matrix.shard }}
+  plan:
+    name: ${{ inputs.host }} plugin cache check
     runs-on: ${{ fromJSON(inputs.runners) }}
     continue-on-error: ${{ startsWith(inputs.host, 'darwin-') }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.shards) }}
+    timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      generation: ${{ steps.plan.outputs.generation }}
     defaults:
       run:
         shell: bash
@@ -84,18 +87,80 @@ jobs:
           path: ${{ env.HEXU_PLUGIN_CACHE_PREVIOUS }}
           run-id: ${{ inputs.cache_run || steps.plugin-cache.outputs.run-id }}
           github-token: ${{ github.token }}
-      - name: Precompile assigned plugins
+      - name: Verify hits and identify dirty plugins
+        id: plan
+        run: |
+          make porffor-deps
+          make porffor-plugin-plan
+          mkdir -p "$HEXU_PLUGIN_CACHE_DIR"
+          printf 'plan\n' > "$HEXU_PLUGIN_CACHE_DIR/shard"
+          printf 'generation=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Upload restored cache records
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hexu-plugin-shard-${{ inputs.host }}-${{ steps.plan.outputs.generation }}-plan
+          path: ${{ env.HEXU_PLUGIN_CACHE_DIR }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+          compression-level: 3
+
+  compile:
+    name: ${{ inputs.host }} plugin ${{ matrix.plugin.id }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '[]'
+    runs-on: ${{ fromJSON(inputs.runners) }}
+    continue-on-error: ${{ startsWith(inputs.host, 'darwin-') }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+      HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.paseo }}
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu
+          ref: ${{ inputs.plugins }}
+          path: .deps/hexu
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/release-build-tools
+      - name: Set plugin cache paths
+        shell: bash
+        run: |
+          root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root"
+            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/previous\n' "$root"
+          } >> "$GITHUB_ENV"
+      - name: Precompile dirty plugin entrypoints
         env:
-          HEXU_PLUGIN_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          HEXU_PLUGIN_JOB: ${{ toJSON(matrix.plugin) }}
+          PLUGIN_ID: ${{ matrix.plugin.id }}
         run: |
           make porffor-deps
           make porffor-plugin-shard
-          mkdir -p "$HEXU_PLUGIN_CACHE_DIR"
-          printf '%s\n' "$HEXU_PLUGIN_SHARD" > "$HEXU_PLUGIN_CACHE_DIR/shard"
+          printf '%s\n' "$PLUGIN_ID" > "$HEXU_PLUGIN_CACHE_DIR/shard"
       - name: Upload verified cache records
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hexu-plugin-shard-${{ inputs.host }}-${{ matrix.shard }}
+          name: hexu-plugin-shard-${{ inputs.host }}-${{ needs.plan.outputs.generation }}-dirty-${{ matrix.plugin.id }}
           path: ${{ env.HEXU_PLUGIN_CACHE_DIR }}/
           if-no-files-found: error
           overwrite: true
