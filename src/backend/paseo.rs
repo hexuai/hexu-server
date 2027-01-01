@@ -191,6 +191,7 @@ impl Backend for PaseoBackend {
             .env_remove("PASEO_HOST")
             .env_remove("PASEO_DESKTOP_MANAGED")
             .env("HEXU_GATEWAY_PID", std::process::id().to_string())
+            .env("HEXU_SERVER_RELEASE_TAG", crate::RELEASE_TAG.unwrap_or_default())
             .env_remove("HEXU_GATEWAY_LISTEN")
             .env_remove("HEXU_GATEWAY_PORT_FILE")
             .kill_on_drop(true);

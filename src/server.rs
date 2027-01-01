@@ -9,10 +9,12 @@ mod listener_config;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use backend::paseo::{Launch, PaseoBackend};
+
+const RELEASE_TAG: Option<&str> = option_env!("HEXU_SERVER_RELEASE_TAG");
 
 fn main() {
     crash::install();
@@ -27,17 +29,52 @@ fn main() {
 
 fn run() -> io::Result<i32> {
     let exe = real_path(env::current_exe()?);
-    let args = env::args_os().skip(1).collect::<Vec<_>>();
-    let options = match args.as_slice() {
-        [daemon, run, rest @ ..] if daemon == "daemon" && run == "run" => Some(rest),
-        [serve, rest @ ..] if serve == "serve" => Some(rest),
-        _ => None,
+    let mut command_line = env::args_os();
+    let invoked_as = command_line.next().unwrap_or_default();
+    let args = command_line.collect::<Vec<_>>();
+    let is_paseo = Path::new(&invoked_as).file_stem().is_some_and(|name| name == "paseo");
+    if let [flag] = args.as_slice()
+        && (flag == "--version" || flag == "-V")
+        && !is_paseo
+        && let Some(tag) = RELEASE_TAG.filter(|tag| !tag.is_empty())
+    {
+        // Installers use this command to check that the bundled backend can run.
+        let status = Command::new(sibling(&exe, "hexu-paseo"))
+            .arg("--version")
+            .stdout(Stdio::null())
+            .status()?;
+        if status.success() {
+            println!("{tag}");
+        }
+        return Ok(status.code().unwrap_or(1));
+    }
+
+    let (name, options) = match args.as_slice() {
+        [daemon, run, rest @ ..] if daemon == "daemon" && run == "run" => ("daemon run", rest),
+        [serve, rest @ ..] if serve == "serve" => ("serve", rest),
+        _ => {
+            let cli = sibling(&exe, "hexu-paseo");
+            return passthrough(Command::new(cli).args(args));
+        }
     };
-    let Some(options) = options.filter(|opts| !opts.iter().any(|a| a == "--help" || a == "-h"))
-    else {
-        let cli = sibling(&exe, "hexu-paseo");
-        return passthrough(Command::new(cli).args(args));
-    };
+    if options.iter().any(|option| option == "--help" || option == "-h") {
+        let program = if is_paseo { "paseo" } else { "hexu-server" };
+        println!(
+            r#"Usage: {program} {name} [options]
+
+Run Hexu Server in the foreground.
+
+Options:
+  --home <path>      Daemon home (PASEO_HOME or ~/.paseo)
+  --listen <target>  Listen on an address, socket, or named pipe
+  --port <port>      Listen on 127.0.0.1 at this port
+  -h, --help         Show this help
+
+Without a listen option, use PASEO_LISTEN, daemon.listen in config.json,
+or PORT, in that order. The default is 127.0.0.1:6767."#
+        );
+        return Ok(0);
+    }
 
     if let Some(config) = env::var_os(capability_scope::CONFIG_ENV) {
         let scope = capability_scope::CapabilityScope::load(config.as_ref()).map_err(|error| {

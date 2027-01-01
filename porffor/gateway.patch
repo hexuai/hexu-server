@@ -10,6 +10,17 @@ index b6fa277..dfdc565 100644
 -      args: native ? [] : [...sourceLoaderExecArgv(entry), entry],
 +      args: native ? ["daemon", "run"] : [...sourceLoaderExecArgv(entry), entry],
        env: process.env,
+diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
+--- a/packages/protocol/src/messages.ts
++++ b/packages/protocol/src/messages.ts
+@@ -5042,6 +5042,7 @@
+     serverId: z.string().trim().min(1),
+     hostname: ServerInfoHostnameSchema.optional(),
+     version: ServerInfoVersionSchema.optional(),
++    hexuTag: z.string().optional(),
+     // Best-effort machine kind detected by the daemon (e.g. "laptop", "mini", "cloud").
+     // Loose string so unknown future kinds stay parseable across versions.
+     machineKind: z.string().nullable().optional(),
 diff --git a/packages/server/scripts/supervisor-entrypoint.ts b/packages/server/scripts/supervisor-entrypoint.ts
 index 9478f06..6e1ae34 100644
 --- a/packages/server/scripts/supervisor-entrypoint.ts
@@ -155,3 +166,21 @@ diff --git a/packages/server/src/server/plugins/runtime.ts b/packages/server/src
              childClosed = true;
              session.socket.peerClosed();
              if (!loaded) {
+diff --git a/packages/server/src/server/websocket-server.ts b/packages/server/src/server/websocket-server.ts
+--- a/packages/server/src/server/websocket-server.ts
++++ b/packages/server/src/server/websocket-server.ts
+@@ -4391,12 +4391,14 @@
+     const session = connection.session;
+     const passwordStatus = this.passwordStore.getStatus();
+     const currentAccount = this.resolveCurrentAccountPayload(connection);
++    const hexuTag = process.env.HEXU_SERVER_RELEASE_TAG;
+     return {
+       status: "server_info",
+       protocolVersion: WS_PROTOCOL_VERSION,
+       serverId: this.serverId,
+       hostname: getHostName(),
+       version: this.daemonVersion,
++      ...(hexuTag ? { hexuTag } : {}),
+       ...(machineKind ? { machineKind } : {}),
+       sourceId: session.getHostSourceId(),
+       permissions: session.getPermissions(),

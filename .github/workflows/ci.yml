@@ -130,6 +130,8 @@ jobs:
       - name: Exercise the packaged plugin UI compiler
         run: node --test scripts/plugin-ui-compiler.test.ts
       - name: Exercise three transports through the gateway process
+        env:
+          HEXU_SERVER_RELEASE_TAG: hexu-server-v0.0.0-test
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           cargo +1.101.0 build --locked --bin hexu-server

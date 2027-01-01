@@ -50,7 +50,7 @@ exit 42"#,
         ["daemon", "start", "--json"],
         ["daemon", "status", "--json"],
         ["agent", "send", "a b"],
-        ["daemon", "run", "--help"],
+        ["daemon", "status", "--help"],
     ] {
         let child = command(dir.path())
             .args(args)
@@ -66,6 +66,51 @@ exit 42"#,
             format!("{pid}|{}\n", args.join("|")).as_bytes()
         );
         assert_eq!(output.stderr, b"passthrough\n");
+    }
+}
+
+#[tokio::test]
+async fn version_distinguishes_the_gateway_release_from_the_backend_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = dir.path().join("hexu-paseo");
+    script(&backend, "test \"$1\" = --version && echo 0.23.3");
+    let gateway = command(dir.path()).arg("--version").output().await.unwrap();
+    let tag = option_env!("HEXU_SERVER_RELEASE_TAG").filter(|tag| !tag.is_empty());
+    assert!(gateway.status.success(), "{gateway:?}");
+    assert_eq!(String::from_utf8_lossy(&gateway.stdout).trim(), tag.unwrap_or("0.23.3"));
+
+    let alias = dir.path().join("paseo");
+    std::os::unix::fs::symlink("hexu-server", &alias).unwrap();
+    let alias_output = Command::new(alias).arg("--version").env_clear().output().await.unwrap();
+    assert!(alias_output.status.success(), "{alias_output:?}");
+    assert_eq!(alias_output.stdout, b"0.23.3\n");
+
+    script(&backend, "echo 'backend could not start' >&2; exit 42");
+    let failure = command(dir.path()).arg("--version").output().await.unwrap();
+    assert_eq!(failure.status.code(), Some(42));
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    assert_eq!(failure.stderr, b"backend could not start\n");
+}
+
+#[tokio::test]
+async fn foreground_help_describes_the_gateway_without_a_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    for command_name in ["daemon run", "serve"] {
+        for flag in ["--help", "-h"] {
+            let output = command(dir.path())
+                .args(command_name.split_whitespace())
+                .arg(flag)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(help.contains(&format!("hexu-server {command_name} [options]")));
+            for option in ["--home", "--listen", "--port", "PASEO_LISTEN", "daemon.listen"] {
+                assert!(help.contains(option), "{help}");
+            }
+        }
     }
 }
 
@@ -131,6 +176,7 @@ trap '/bin/cat replacement > "$HEXU_GATEWAY_PORT_FILE"; echo reload > reloaded' 
 trap 'echo stopped > stopped; exit 0' TERM
 echo $$ > supervisor
 echo "$PRIVATE" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_SERVER_RELEASE_TAG" > release-tag
 echo "$HEXU_GATEWAY_LISTEN" > public
 while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
 "#,
@@ -139,10 +185,15 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
             .args(["daemon", "run", "--home"])
             .arg(dir)
             .env("PRIVATE", private.port().to_string())
+            .env("HEXU_SERVER_RELEASE_TAG", "not-the-build-tag")
             .spawn()
             .unwrap();
         let public = read(&dir.join("public")).await.parse().unwrap();
         assert_ne!(private, public);
+        assert_eq!(
+            read(&dir.join("release-tag")).await,
+            option_env!("HEXU_SERVER_RELEASE_TAG").unwrap_or_default()
+        );
         Self {
             child,
             home,

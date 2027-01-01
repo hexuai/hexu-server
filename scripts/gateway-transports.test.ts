@@ -11,12 +11,14 @@ import { pathToFileURL } from "node:url";
 import { waitForGateway } from "./gateway-test-readiness.ts";
 
 const backend = resolve(process.env.HEXU_PASEO_DIR!);
+const expectedTag = process.env.HEXU_SERVER_RELEASE_TAG;
 const load = createRequire(join(backend, "package.json"));
 const { WebSocket } = load("ws");
 const fromProtocol = (file: string) =>
   import(pathToFileURL(join(backend, "packages/protocol/dist", file)).href);
 const { Tp3UnixSocketAdapter, Tp3ShmRing } = await fromProtocol("turbopaseo-node.js");
 const { isTurbopaseoFrame } = await fromProtocol("turbopaseo.js");
+const { parseServerInfoStatusPayload } = await fromProtocol("messages.js");
 
 async function nextMessage(peer: NodeJS.EventEmitter): Promise<Buffer | string> {
   const [data, binary] = await once(peer, "message", { signal: AbortSignal.timeout(10_000) });
@@ -32,9 +34,10 @@ async function hello(peer: { send(data: string): void } & NodeJS.EventEmitter, s
     protocolVersion: 1,
     capabilities: { turbopaseo: 3, turbopaseo_version: 3, ...(shm ? { tp3_shm: true } : {}) },
   }));
-  const info = JSON.parse((await reply).toString()).message.payload;
-  assert.equal(info.status, "server_info");
+  const info = parseServerInfoStatusPayload(JSON.parse((await reply).toString()).message.payload);
+  assert.ok(info, "expected a server info greeting");
   assert.equal(info.features.turbopaseo, 3);
+  if (expectedTag) assert.equal(info.hexuTag, expectedTag, "the daemon reports the gateway release tag");
   return info;
 }
 
