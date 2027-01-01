@@ -63,8 +63,8 @@ impl Guest {
     }
 
     fn call(&mut self, request: &Value) -> Result<Value> {
-        self.store.set_fuel(40_000_000)?;
         if request.is_null() {
+            self.store.set_fuel(20_000_000)?;
             if let Some(shutdown) = self.shutdown {
                 shutdown.call(&mut self.store, ())?;
             }
@@ -74,6 +74,9 @@ impl Guest {
         if bytes.len() > MESSAGE {
             return Err("oversized request".into());
         }
+        // Large JSON strings and Unicode searches need fuel proportional to wire size.
+        self.store
+            .set_fuel(20_000_000 + bytes.len() as u64 * 1024)?;
         let ptr = self.input.call(&mut self.store, ())? as u32 as usize;
         self.memory.write(&mut self.store, ptr, bytes)?;
         let packed = self.eval.call(&mut self.store, bytes.len() as i32)? as u64;
