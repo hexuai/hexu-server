@@ -8,15 +8,16 @@ on:
   workflow_dispatch:
     inputs:
       paseo_ref:
-        description: Branch, tag, or commit of maci0/hexu-paseo to compile
+        description: Branch, tag, or commit of maci0/hexu-paseo to compile (empty for HEXU_PASEO_COMMIT)
         type: string
-        default: 0.23.2-tp
       plugins_ref:
         description: Branch, tag, or commit of maci0/hexu for bundled plugins (empty for HEXU_PLUGINS_COMMIT)
         type: string
 
 env:
-  # The maci0/hexu commit that every release bundles, so a rebuilt tag gets the same plugins.
+  # What every release is built from, so a rebuilt tag gets the same backend and plugins: a commit of
+  # maci0/hexu-paseo 0.23.2-tp and one of maci0/hexu main.
+  HEXU_PASEO_COMMIT: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
   HEXU_PLUGINS_COMMIT: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
 
 permissions:
@@ -38,7 +39,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          ref: ${{ inputs.paseo_ref || env.HEXU_PASEO_COMMIT }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -113,7 +114,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          ref: ${{ inputs.paseo_ref || env.HEXU_PASEO_COMMIT }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -198,7 +199,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          ref: ${{ inputs.paseo_ref || env.HEXU_PASEO_COMMIT }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
