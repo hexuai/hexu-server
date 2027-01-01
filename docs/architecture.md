@@ -25,6 +25,8 @@ flowchart LR
 - **Client compatibility.** `hexu-paseo` retains pairing, admission, the `relay.paseo.sh` connection, and Paseo E2E handshake and encryption using `daemon-keypair.json`. Forwarding preserves the existing wire protocol and pairing for `hexu-ui` and upstream Paseo UI.
 - **Recording.** The [Parquet plugin](https://github.com/maci0/hexu/tree/main/plugins/parquet) subscribes to backend events when enabled. It is disabled by default. The Rust [`hexu-parquet` writer](https://github.com/maci0/hexu/tree/main/plugins/parquet/writer) reads backend-agnostic NDJSON on stdin.
 
+The gateway waits for the private worker's `/api/health` response before accepting clients. The supervisor publishes the gateway PID and client-facing listener in `paseo.pid` for existing discovery tools. The worker reports its own port separately. Reload can replace the worker and its private port while the gateway keeps the client-facing listener bound.
+
 The Rust `Backend` trait defines how the gateway starts, locates, checks, reloads, and stops a backend. A new adapter can serve the same client protocol through the gateway while keeping the CLI, UI, and installer contracts stable.
 
 ## Self-extracting release

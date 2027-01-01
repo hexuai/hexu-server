@@ -31,6 +31,12 @@ make dist PORFFOR_JOBS="$(nproc)"
 
 When testing a daemon, use a temporary home and a spare loopback port. Set `HOME`, `HEXU_HOME`, and `PASEO_HOME` to isolated directories. Keep the existing daemon on port 6767 available.
 
+Run the Linux loopback benchmark against the gateway and a test backend. It measures round-trip latency, throughput, and gateway RSS.
+
+```sh
+gust cargo test --locked -j 64 --release -p hexu-server --test gateway benchmark -- --ignored --nocapture
+```
+
 ## Gateway source map
 
 | Path | Responsibility |
