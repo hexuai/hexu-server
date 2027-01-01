@@ -73,6 +73,8 @@ runs:
           printf 'HEXU_PLUGINS_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu/plugins")"
         } >> "$GITHUB_ENV"
     - name: Install macOS native dependencies
+      if: runner.os == 'macOS'
+      shell: bash
       run: |
         # Only what is missing: Intel runners rebuild a long chain of formulae from source to upgrade.
         for formula in libuv openssl@3 brotli zstd pkgconf; do
