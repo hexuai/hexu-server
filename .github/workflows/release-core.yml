@@ -56,7 +56,7 @@ jobs:
         id: core-key
         env:
           PASEO_COMMIT: ${{ inputs.paseo }}
-          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'porffor/**', 'porffor-revision', 'deps/**', 'scripts/stage-gateway.ts', 'scripts/static-libs.sh', 'scripts/zig-cc.sh', 'scripts/transcribe-release.ts', 'scripts/stage-release-esbuild.ts') }}
+          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'porffor/**', 'porffor-revision', 'deps/**', 'scripts/stage-gateway.ts', 'scripts/static-libs.sh', 'scripts/zig-cc.sh', 'scripts/transcribe-release.ts', 'scripts/stage-release-esbuild.ts', 'scripts/stage-windows-plugin-runtime.ts') }}
         run: |
           key=$({
             printf '%s\n' "$PASEO_COMMIT" "$RELEASE_INPUTS" "$TRANSCRIBE_TAG"
