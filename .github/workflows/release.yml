@@ -26,11 +26,14 @@ concurrency:
 jobs:
   linux:
     name: Build and verify hexu-server (Linux x64)
-    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 90
     permissions:
       contents: read
       actions: read
+    env:
+      HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
+      HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -104,8 +107,6 @@ jobs:
         env:
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
-          HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
-          HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
         run: |
           cargo test --locked
           make porffor-deps
@@ -133,11 +134,14 @@ jobs:
 
   windows:
     name: Build and verify hexu-server (Windows x64)
-    runs-on: windows-2025
-    timeout-minutes: 90
     permissions:
       contents: read
       actions: read
+    env:
+      HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
+      HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
+    runs-on: windows-2025
+    timeout-minutes: 90
     defaults:
       run:
         shell: msys2 {0}
@@ -174,18 +178,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
+      - *find_plugin_cache
+      - *restore_plugin_cache
       - name: Prepare Rust
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
-      - *find_plugin_cache
-      - *restore_plugin_cache
       - name: Build and verify hexu-server-windows-x64.exe
         env:
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
-          HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
-          HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
         run: |
           cargo test --locked
           make porffor-deps
