@@ -223,6 +223,7 @@ jobs:
         env:
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           cargo test --locked
           make porffor-deps
