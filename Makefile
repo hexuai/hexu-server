@@ -119,7 +119,7 @@ porffor-latest:
 porffor-smoke: porffor-regexp-check porffor-event-loop-delay-check porffor-signal-check \
   porffor-async-return-check porffor-call-return-type-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
   porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check \
-  porffor-gc-pause-check porffor-node-parity-check
+  porffor-gc-root-type-check porffor-gc-pause-check porffor-node-parity-check
 
 host: porffor-cli
 daemon: porffor-supervisor porffor-worker
@@ -360,7 +360,7 @@ porffor-staged-plugins:
 # Smoke checks
 .PHONY: porffor-regexp-check porffor-node-parity-check porffor-bcrypt-check porffor-event-loop-delay-check \
   porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check \
-  porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check \
+  porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-root-type-check porffor-gc-pause-check \
   porffor-async-return-check porffor-call-return-type-check porffor-sqlite-check
 
 PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
@@ -421,6 +421,11 @@ porffor-generator-gc-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/porffor/smoke/generator-gc-smoke.mjs" -o "$(BUILD_DIR)/porffor/generator-gc-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/generator-gc-smoke$(EXE)"
+
+porffor-gc-root-type-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/porffor/smoke/gc-root-type-smoke.mjs" -o "$(BUILD_DIR)/porffor/gc-root-type-smoke$(EXE)"
+	"$(BUILD_DIR)/porffor/gc-root-type-smoke$(EXE)"
 
 porffor-gc-pause-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
