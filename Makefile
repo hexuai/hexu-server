@@ -23,6 +23,7 @@ NPM ?= npm
 NODE ?= node
 ZIG ?= zig
 CARGO ?= cargo
+LAUNCHER_TARGET_DIR ?= $(BUILD_DIR_NATIVE)/launcher-target
 PYTHON ?= python3
 SHA256SUM := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256)
 
@@ -166,9 +167,9 @@ gateway-sources: porffor-build
 
 gateway:
 	mkdir -p "$(BUILD_DIR)/porffor"
-	CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	CARGO_TARGET_DIR="$(LAUNCHER_TARGET_DIR)" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
 	  --bin hexu-server --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"
-	cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-server$(EXE)" "$(BUILD_DIR)/porffor/"
+	cp "$(LAUNCHER_TARGET_DIR)/$(SINGLE_RUST_TARGET)/release/hexu-server$(EXE)" "$(BUILD_DIR)/porffor/"
 
 porffor-cli: gateway-sources gateway
 	mkdir -p "$(BUILD_DIR)/porffor"
@@ -318,14 +319,26 @@ porffor-worker: gateway-sources porffor-terminal-worker porffor-speech-worker
 	  done; \
 	fi
 
-porffor-plugin-runtime: PLUGIN_RUNTIME := $(BUILD_DIR)/porffor/plugin-runtime
-porffor-plugin-runtime: PLUGIN_RUNTIME_NATIVE := $(BUILD_DIR_NATIVE)/porffor/plugin-runtime
-porffor-plugin-runtime: PORFFOR_DEPS_NATIVE := $(if $(EXE),$(shell cygpath -m "$(USERPROFILE)"),$(HOME))/.cache/porffor/deps
-porffor-plugin-runtime: porffor-build
+PLUGIN_RUNTIME := $(BUILD_DIR)/porffor/plugin-runtime
+PLUGIN_RUNTIME_NATIVE := $(BUILD_DIR_NATIVE)/porffor/plugin-runtime
+PORFFOR_DEPS_NATIVE := $(if $(EXE),$(shell cygpath -m "$(USERPROFILE)"),$(HOME))/.cache/porffor/deps
+
+.PHONY: porffor-plugin-runtime porffor-plugin-sdk porffor-server-plugin-shard
+porffor-plugin-sdk:
+	mkdir -p "$(PORFFOR_DEPS_NATIVE)"
 	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(PLUGIN_RUNTIME_NATIVE)" \
 	  --porffor-deps "$(PORFFOR_DEPS_NATIVE)" --revision "$(PORFFOR_KEY)"
+
+porffor-plugin-runtime: porffor-build
+	$(MAKE) porffor-plugin-sdk
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data packages/server/src/server/plugins/compiler-worker-native.ts -o "$(PLUGIN_RUNTIME)/hexu-paseo-plugin-compiler$(EXE)"
 	cd "$(PORFFOR_DIR)" && $(PORF) native -O2 -s -j=$(PORFFOR_JOBS) --compress-data runtime/index.js -o "$(PLUGIN_RUNTIME)/porf$(EXE)"
+
+porffor-server-plugin-shard: porffor-build
+	test -n "$$HEXU_SERVER_PLUGIN_SHARD"
+	$(MAKE) porffor-plugin-sdk
+	$(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$(if $(EXE),$(shell cygpath -m "$(PLUGINS_DIR)"),$(PLUGINS_DIR))" "$(BUILD_DIR_NATIVE)/porffor/plugins"
+	$(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$(BUILD_DIR_NATIVE)/porffor"
 
 # Smoke checks
 .PHONY: porffor-regexp-check porffor-node-parity-check porffor-bcrypt-check porffor-event-loop-delay-check \
@@ -483,9 +496,9 @@ porffor-package: porffor-web-ui
 	  cd "$$stage"; \
 	  payload_dir=$$($(if $(EXE),cygpath -am .,pwd)); \
 	  HEXU_SERVER_PAYLOAD="$$payload_dir/payload" HEXU_SERVER_PAYLOAD_ID="$$payload_dir/payload-id" \
-	    CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	    CARGO_TARGET_DIR="$(LAUNCHER_TARGET_DIR)" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
 	    --bin hexu-server-launcher --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \
-	  cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-server-launcher$(EXE)" "$(DIST_DIR_NATIVE)/hexu-server-$(HOST_NAME)$(EXE)"
+	  cp "$(LAUNCHER_TARGET_DIR)/$(SINGLE_RUST_TARGET)/release/hexu-server-launcher$(EXE)" "$(DIST_DIR_NATIVE)/hexu-server-$(HOST_NAME)$(EXE)"
 	$(call sha256_beside,hexu-server-$(HOST_NAME)$(EXE))
 
 SERVER_DIST := $(PASEO)/packages/server/dist/server
