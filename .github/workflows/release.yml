@@ -15,10 +15,11 @@ on:
         type: string
 
 env:
-  # What every release is built from, so a rebuilt tag gets the same backend and plugins: a commit of
-  # maci0/hexu-paseo 0.23.2-tp and one of maci0/hexu main.
+  # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
+  # a commit of maci0/hexu-paseo 0.23.2-tp, one of maci0/hexu main, and a transcribe.cpp release.
   HEXU_PASEO_COMMIT: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
   HEXU_PLUGINS_COMMIT: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
+  TRANSCRIBE_TAG: v0.6.0
 
 permissions:
   contents: read
@@ -84,6 +85,8 @@ jobs:
           workload: hexu-server
       - name: Build and verify hexu-server-linux-x64
         env:
+          # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
         run: |
@@ -162,6 +165,8 @@ jobs:
           rustup target add x86_64-pc-windows-msvc
       - name: Build and verify hexu-server-windows-x64.exe
         env:
+          # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           uname -s
@@ -222,6 +227,8 @@ jobs:
           printf 'PKG_CONFIG_PATH=%s\n' "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
+          # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
           NODE_OPTIONS: --max-old-space-size=6144
