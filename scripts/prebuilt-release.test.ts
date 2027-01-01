@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { waitForGateway } from "./gateway-test-readiness.ts";
 
 test("packaged alias plugin starts with the native compiler disabled", { timeout: 90_000 }, async (t) => {
   const artifact = resolve(process.env.HEXU_RELEASE_BINARY!);
@@ -49,14 +49,7 @@ test("packaged alias plugin starts with the native compiler disabled", { timeout
     let ws: WebSocket | undefined;
     child.stderr.setEncoding("utf8").on("data", (chunk) => { output = (output + chunk).slice(-6000); });
     try {
-      const startup = AbortSignal.timeout(45_000);
-      let endpoint: string | undefined;
-      while (!endpoint) {
-        assert.equal(child.exitCode, null, output);
-        endpoint = /Listening on (127\.0\.0\.1:\d+) \(PID/.exec(output)?.[1];
-        if (!endpoint) await delay(50, undefined, { signal: startup });
-      }
-      assert.ok(Number(endpoint.split(":")[1]) > 1024 && !endpoint.endsWith(":6767"));
+      const endpoint = await waitForGateway(child, home);
       ws = new WebSocket(`ws://${endpoint}/ws`);
       await once(ws, "open", { signal: AbortSignal.timeout(5_000) });
       const messages = on(ws, "message", { signal: AbortSignal.timeout(15_000) });

@@ -7,8 +7,8 @@ import { createRequire } from "node:module";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { waitForGateway } from "./gateway-test-readiness.ts";
 
 const backend = resolve(process.env.HEXU_PASEO_DIR!);
 const load = createRequire(join(backend, "package.json"));
@@ -84,14 +84,7 @@ test("public WebSocket and delegated Unix and shared-memory TP3 transports", { t
   child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr = (stderr + chunk).slice(-6000); });
   const peers: Array<{ terminate(): void }> = [];
   try {
-    const signal = AbortSignal.timeout(45_000);
-    let endpoint: string | undefined;
-    while (!endpoint) {
-      assert.equal(child.exitCode, null, stderr);
-      endpoint = /Listening on (127\.0\.0\.1:\d+) \(PID/.exec(stderr)?.[1];
-      if (!endpoint) await delay(50, undefined, { signal });
-    }
-    assert.ok(Number(endpoint.split(":")[1]) > 1024 && !endpoint.endsWith(":6767"));
+    const endpoint = await waitForGateway(child, home);
 
     const ws = new WebSocket(`ws://${endpoint}/ws`);
     peers.push(ws);
