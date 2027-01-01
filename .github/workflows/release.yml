@@ -120,7 +120,7 @@ jobs:
           path: .deps/hexu
           submodules: recursive
           persist-credentials: false
-      - uses: msys2/setup-msys2@8e9c9117440199a01655e7a48050b33b2e35aa85 # v2
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: CLANG64
           install: >-
