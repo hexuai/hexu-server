@@ -96,8 +96,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: maci0/hexu-paseo
-          ref: 56fbd14b0911a70f887bb772ec6223ac1fda4228
+          repository: hexuai/hexu-paseo
+          ref: b84b7f2101a2df04b3afd923517a0493979e879d
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

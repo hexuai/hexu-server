@@ -18,12 +18,15 @@ test("stage and run both Alias roles without calling a native plugin compiler", 
   const manifest = JSON.parse(readFileSync(join(dir, "paseo-plugin.json"), "utf8"));
   assert.equal(manifest.id, "alias");
   assert.equal(manifest.wasm.ui, manifest.wasm.server);
-  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith("index.")), []);
+  assert.deepEqual(readdirSync(dir).filter((f) => /\.[cm]?[jt]sx?$/.test(f)), []);
   mkdirSync(join(release, "plugin-runtime"));
   writeFileSync(join(release, "plugin-runtime", "revision"), "v1");
   const fail = (): never => { throw new Error("Unexpected plugin compilation"); };
   assert.deepEqual(await precompileBundledPlugins(release, fail), []);
   assert.deepEqual(await precompileBundledServerPlugins(release, { bundleServer: fail, compileServer: fail }), []);
+  assert.deepEqual(await precompileBundledServerPlugins(release, {
+    bundleServer: fail, compileServer: fail, shard: { index: 0, count: 3 }, requireCacheHit: true,
+  }), []);
 
   const native = join(process.env.HEXU_PASEO_DIR!, "packages/server/src/server/plugins/wasm-native.ts");
   const { spawnWasmHelper } = await import(pathToFileURL(native).href);

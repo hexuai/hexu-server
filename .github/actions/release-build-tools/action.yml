@@ -1,0 +1,124 @@
+name: Set up release build tools
+description: Use the same native compiler and dependencies for plugin shards and release packaging.
+inputs:
+  core:
+    description: Install Rust and Go for building the release
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '24.22.3'
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      if: inputs.core == 'true' && hashFiles('.deps/hexu/plugins/shared-board/transport/go.mod') != ''
+      with:
+        go-version: "1.27.5"
+        cache: false
+    - name: Install Zig
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        ZIG_BUILD: zig-x86_64-linux-0.17.1
+        ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      run: |
+        if ! dpkg -s cmake zstd pkg-config >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake zstd pkg-config
+        fi
+        archive_dir=$([[ "${{ runner.environment }}" == self-hosted ]] && echo "$HOME/.cache/hexu-ci-tools" || echo "$RUNNER_TEMP/zig-archive")
+        mkdir -p "$archive_dir"
+        archive="$archive_dir/$ZIG_BUILD.tar.xz"
+        if ! [[ -f "$archive" ]] || ! printf '%s  %s\n' "$ZIG_SHA256" "$archive" | sha256sum -c - >/dev/null 2>&1; then
+          (
+            tmp=$(mktemp "$archive_dir/zig.XXXXXX")
+            trap 'rm -f -- "$tmp"' EXIT
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+              --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+              "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
+            printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
+            mv -f "$tmp" "$archive"
+          )
+        fi
+        tar -xf "$archive" -C "$RUNNER_TEMP"
+        printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+    - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+      if: runner.os == 'Windows'
+      with:
+        msystem: CLANG64
+        update: false
+        path-type: inherit
+        install: >-
+          make unzip
+          mingw-w64-clang-x86_64-clang
+          mingw-w64-clang-x86_64-pkgconf
+          mingw-w64-clang-x86_64-libuv
+          mingw-w64-clang-x86_64-openssl
+          mingw-w64-clang-x86_64-brotli
+          mingw-w64-clang-x86_64-zstd
+          mingw-w64-clang-x86_64-zlib
+          mingw-w64-clang-x86_64-sqlite3
+    - name: Configure the MSYS2 toolchain
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      run: |
+        clang64=$(cygpath -m /clang64)
+        printf '%s\n%s\n' "$(cygpath -w /clang64/bin)" "$(cygpath -w /usr/bin)" >> "$GITHUB_PATH"
+        {
+          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64"
+          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64"
+          printf 'PYTHON=python\n'
+          # make cannot use backslashes in these paths.
+          printf 'HEXU_PASEO_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu-paseo")"
+          printf 'HEXU_PLUGINS_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu/plugins")"
+        } >> "$GITHUB_ENV"
+    - name: Install macOS native dependencies
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        # Only what is missing: Intel runners rebuild a long chain of formulae from source to upgrade.
+        for formula in libuv openssl@3 brotli zstd pkgconf; do
+          brew list --versions "$formula" >/dev/null || brew install "$formula"
+        done
+        mkdir -p "$RUNNER_TEMP/pkgconfig"
+        printf '%s\n' 'Name: zlib' 'Description: macOS system zlib' 'Version: 1.2.12' 'Libs: -lz' > "$RUNNER_TEMP/pkgconfig/zlib.pc"
+        printf 'PKG_CONFIG_PATH=%s\n' "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" >> "$GITHUB_ENV"
+    - name: Set build parallelism and cache paths
+      shell: bash
+      run: |
+        case "$RUNNER_OS" in
+          Linux) jobs=$(nproc) ;;
+          macOS) jobs=$(sysctl -n hw.ncpu) ;;
+          Windows) jobs=4 ;;
+        esac
+        printf 'PORFFOR_JOBS=%s\n' "$jobs" >> "$GITHUB_ENV"
+        if [[ "$RUNNER_ENVIRONMENT" == self-hosted && "$RUNNER_OS" == Linux ]]; then
+          # Scope mutable build state to one runner account and checkout.
+          workspace_key=$(printf '%s' "$GITHUB_WORKSPACE" | sha256sum | cut -c1-16)
+          root="$HOME/.cache/hexu-ci"
+          mkdir -p "$root/npm" "$root/target/$workspace_key"
+          {
+            printf 'npm_config_cache=%s/npm\n' "$root"
+            printf 'LAUNCHER_TARGET_DIR=%s/target/%s/launcher\n' "$root" "$workspace_key"
+            printf 'CARGO_TARGET_DIR=%s/target/%s/tests\n' "$root" "$workspace_key"
+          } >> "$GITHUB_ENV"
+        fi
+    - name: Install Rust
+      if: inputs.core == 'true'
+      shell: bash
+      run: |
+        rustup toolchain install 1.101.0 --profile minimal
+        rustup default 1.101.0
+        case "$RUNNER_OS" in
+          Linux) rustup target add x86_64-unknown-linux-musl ;;
+          Windows) rustup target add x86_64-pc-windows-msvc ;;
+        esac
+    - uses: ./.github/actions/cargo-cache
+      if: runner.os == 'Linux' && inputs.core == 'true'
+      with:
+        crate: hexu-server
+        lock-hash: ${{ hashFiles('Cargo.lock') }}
+    - uses: ./.github/actions/zig-cache
+      if: runner.os == 'Linux'
+      with:
+        workload: hexu-server
