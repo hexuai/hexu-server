@@ -438,6 +438,7 @@ else
 endif
 
 PACKAGE_LEVEL ?= 19
+PARQUET_MANIFEST := parquet/writer/Cargo.toml
 
 define sha256_beside
 	cd "$(DIST_DIR)" && $(SHA256SUM) "$(notdir $(1))" > "$(notdir $(1)).sha256"
@@ -446,7 +447,7 @@ endef
 dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker
 	$(MAKE) porffor-package
-	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt" && $(NODE) "$(ROOT)/scripts/single-licenses.ts" "$(SINGLE_RUST_TARGET)" >> "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
+	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt" && $(NODE) "$(ROOT)/scripts/single-licenses.ts" "$(SINGLE_RUST_TARGET)" $(wildcard $(PLUGINS_DIR)/$(PARQUET_MANIFEST)) >> "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
 
 porffor-package: porffor-web-ui
 	@mkdir -p "$(DIST_DIR)"
@@ -462,6 +463,9 @@ porffor-package: porffor-web-ui
 	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \
 	    $(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$$plugins_native" "$$dest_native/plugins"; \
 	    $(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$$dest_native"; \
+	    CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	      --manifest-path "$$plugins_native/$(PARQUET_MANIFEST)" --target "$(SINGLE_RUST_TARGET)"; \
+	    cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-parquet$(EXE)" "$$dest/"; \
 	  fi; \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server$(EXE) paseo$(EXE) hexu-paseo$(EXE) hexu-paseo-daemon$(EXE) hexu-paseo-worker$(EXE) hexu-paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ]; then \

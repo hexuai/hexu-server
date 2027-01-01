@@ -1,4 +1,5 @@
-// Prints license notices for the Rust launcher crates resolved for the given target.
+// Prints license notices for the crates of the Rust launcher, and of other programs in the package.
+//   single-licenses.ts [target] [Cargo.toml ...]
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -7,6 +8,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const LICENSE_NAME = /(.*licen[sc]e|copying|notice)(?!.*\.(rs|py|json)$)/i;
 
 interface Package {
+  id: string;
   name: string;
   version: string;
   license?: string | null;
@@ -25,22 +27,26 @@ function licenseFiles(dir: string): string[] {
   }
 }
 
-const target = process.argv[2];
-const args = ["metadata", "--locked", "--format-version", "1"];
-if (target) args.push("--filter-platform", target);
-
-const metadata = JSON.parse(
-  execFileSync("cargo", args, { cwd: ROOT, encoding: "utf8" }),
-) as { packages: Package[] };
+const [target, ...manifests] = process.argv.slice(2);
+const packages = new Map<string, Package>();
+for (const manifest of [join(ROOT, "Cargo.toml"), ...manifests.map((path) => resolve(path))]) {
+  const args = ["metadata", "--locked", "--format-version", "1", "--manifest-path", manifest];
+  if (target) args.push("--filter-platform", target);
+  const metadata = JSON.parse(
+    execFileSync("cargo", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }),
+  ) as { packages: Package[]; workspace_members: string[] };
+  for (const pkg of metadata.packages) {
+    if (!metadata.workspace_members.includes(pkg.id)) packages.set(pkg.id, pkg);
+  }
+}
 
 const seen = new Map<string, string>();
 const out: string[] = [];
 
-for (const pkg of metadata.packages.sort(
+for (const pkg of [...packages.values()].sort(
   (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version),
 )) {
   const folder = dirname(pkg.manifest_path);
-  if (folder === ROOT) continue;
 
   const owner = `${pkg.name} ${pkg.version}`;
   out.push(
