@@ -49,4 +49,8 @@ test("stage and run both Alias roles without calling a native plugin compiler", 
   assert.deepEqual(discovery.stringMap, { id: "aliases", watch: "alias.watch" });
   const expanded = await call("alias.expand", { aliases: { a: "/gm {args}", gm: "hello" }, name: "a", args: "🌎" });
   assert.deepEqual(expanded, { kind: "prompt", text: "hello 🌎" });
+  const prompt = "Review the source. ".repeat(27_500);
+  assert.deepEqual(await call("alias.expand", { aliases: { review: prompt }, name: "review", args: "all" }), {
+    kind: "prompt", text: prompt + " all",
+  });
 });

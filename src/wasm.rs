@@ -9,8 +9,8 @@ use wasmi::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const MESSAGE: usize = 16 * 1024;
-const FRAME: u64 = 1024 * 1024;
+const MESSAGE: usize = 512 * 1024;
+const FRAME: u64 = 2 * 1024 * 1024;
 
 struct Guest {
     store: Store<StoreLimits>,
@@ -39,7 +39,7 @@ impl Guest {
         let limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
-            .memory_size(4 * 1024 * 1024)
+            .memory_size(16 * 1024 * 1024)
             .tables(1)
             .table_elements(4096)
             .trap_on_grow_failure(true)
@@ -63,7 +63,7 @@ impl Guest {
     }
 
     fn call(&mut self, request: &Value) -> Result<Value> {
-        self.store.set_fuel(2_000_000)?;
+        self.store.set_fuel(40_000_000)?;
         if request.is_null() {
             if let Some(shutdown) = self.shutdown {
                 shutdown.call(&mut self.store, ())?;
