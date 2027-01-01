@@ -38,7 +38,7 @@ concurrency:
 jobs:
   sources:
     name: Resolve release source commits
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     outputs:
       paseo: ${{ steps.refs.outputs.paseo }}
       plugins: ${{ steps.refs.outputs.plugins }}
@@ -396,12 +396,23 @@ jobs:
   check-linux:
     name: Install and start hexu-server (Linux x64)
     needs: linux
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     defaults:
       run:
         shell: bash
     steps:
+      - &github_cli
+        name: Provide GitHub CLI when missing
+        shell: bash
+        run: |
+          if ! command -v gh >/dev/null; then
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz -o gh.tar.gz
+            echo "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  gh.tar.gz" | sha256sum -c -
+            tar -xzf gh.tar.gz gh_2.108.0_linux_amd64/bin/gh
+            echo "$RUNNER_TEMP/gh_2.108.0_linux_amd64/bin" >> "$GITHUB_PATH"
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
@@ -457,11 +468,12 @@ jobs:
     name: Publish hexu-server GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [linux, windows, check-linux, check-windows]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - *github_cli
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: hexu-server-release-required-*
@@ -474,18 +486,23 @@ jobs:
         run: |
           LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
           sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --generate-notes -- *
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --latest --generate-notes -- *
+          fi
 
   publish-macos:
     name: Add macOS binaries to hexu-server release
     if: ${{ always() && needs.publish.result == 'success' }}
     needs: [publish, macos]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - *github_cli
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: hexu-server-release-*
