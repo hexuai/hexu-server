@@ -19,7 +19,7 @@ flowchart LR
     Plugin -->|NDJSON on stdin| Writer["hexu-parquet"]
 ```
 
-- **Daemon mode.** `hexu-server daemon run` and `hexu-server serve` start the gateway in the foreground. Managed `daemon start` launches the same gateway. It binds the client-facing loopback TCP endpoint, defaulting to `127.0.0.1:6767`. For a different loopback address, set `--listen` or `PASEO_LISTEN`. The gateway forwards to the worker's private ephemeral loopback TCP port. Paseo owns non-loopback and additional listeners, configured Unix sockets or named pipes, and direct local IPC, including the owner endpoint, TP3 Unix sockets, and TP3 shared memory.
+- **Daemon mode.** `hexu-server daemon run` and `hexu-server serve` start the gateway in the foreground. They use `--listen` or `--port` first, then `PASEO_LISTEN`, then `daemon.listen` in the selected home's `config.json`. If none is set, they bind IPv4 loopback on `PORT` or port 6767. Managed `daemon start` launches the same gateway using the saved `daemon.listen` or the default `127.0.0.1:6767`. The gateway forwards to the worker's private ephemeral loopback TCP port. Paseo owns non-loopback and additional listeners, configured Unix sockets or named pipes, and direct local IPC, including the owner endpoint, TP3 Unix sockets, and TP3 shared memory.
 - **Forwarding.** Tokio copies bytes in both directions with `TCP_NODELAY` on both TCP streams and one 64 KiB copy buffer per direction. HTTP and WebSocket use the same forwarding path. The gateway adds no protocol framing or extra application-level buffering.
 - **Process lifecycle.** `PaseoBackend` launches the sibling `hexu-paseo-daemon` supervisor. The gateway handles Unix `SIGTERM` and `SIGINT` as graceful shutdown requests and sends `SIGHUP` to the backend for reload. Non-daemon commands run through the sibling `hexu-paseo` CLI. Links to `hexu-server` are resolved first, so siblings come from the release folder.
 - **Client compatibility.** `hexu-paseo` retains pairing, admission, the `relay.paseo.sh` connection, and Paseo E2E handshake and encryption using `daemon-keypair.json`. Forwarding preserves the existing wire protocol and pairing for `hexu-ui` and upstream Paseo UI.
@@ -110,8 +110,8 @@ Set `HEXU_GATEWAY_PUBLIC_URL` on the server process to declare the external
 origin. Startup validates it and reports it in the server log. Use an HTTPS
 origin such as `https://daemon.example.com` or a loopback HTTP origin for local
 testing. Paths, user information, queries, and fragments are rejected. The
-origin is independent of the bind address configured by `--listen` or
-`PASEO_LISTEN`. It does not enable a proxy, change admission, or alter pairing links.
+origin is independent of the bind address. It does not enable a proxy,
+change admission, or alter pairing links.
 Keep the v1.0 loopback listener local.
 
 The Rust `projection` module accepts session upserts and removals from a

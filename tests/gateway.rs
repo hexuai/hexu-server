@@ -50,7 +50,7 @@ exit 42"#,
         ["daemon", "start", "--json"],
         ["daemon", "status", "--json"],
         ["agent", "send", "a b"],
-        ["daemon", "run", "--help"],
+        ["daemon", "status", "--help"],
     ] {
         let child = command(dir.path())
             .args(args)
@@ -66,6 +66,28 @@ exit 42"#,
             format!("{pid}|{}\n", args.join("|")).as_bytes()
         );
         assert_eq!(output.stderr, b"passthrough\n");
+    }
+}
+
+#[tokio::test]
+async fn foreground_help_describes_the_gateway_without_a_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    for command_name in ["daemon run", "serve"] {
+        for flag in ["--help", "-h"] {
+            let output = command(dir.path())
+                .args(command_name.split_whitespace())
+                .arg(flag)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(help.contains(&format!("hexu-server {command_name} [options]")));
+            for option in ["--home", "--listen", "--port", "PASEO_LISTEN", "daemon.listen"] {
+                assert!(help.contains(option), "{help}");
+            }
+        }
     }
 }
 

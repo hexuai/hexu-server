@@ -19,7 +19,8 @@ For a standalone download, choose the `hexu-server-<os>-<arch>` artifact for you
 | Command | Purpose |
 | --- | --- |
 | `hexu-server daemon run` | Run the service in the foreground |
-| `hexu-server --help` | List executable commands |
+| `hexu-server daemon run --help` | Show foreground listener and daemon-home options |
+| `hexu-server --help` | List backend commands |
 | `hexu-server --version` | Print the gateway release tag on tagged builds |
 | `--unpack=./release` on a downloaded release executable | Extract the bundle to a new directory |
 
