@@ -112,7 +112,7 @@ test("matches hexu-ui find_client_entry precedence including DSH and headless RP
   expect(findClientEntry(dir)).toBe(join(dir, "index.hexu.tsx"));
 });
 
-test("builds each staged client once with hexu-ui naming and checksums across Linux, Windows, and macOS", () => {
+test("builds each staged client once with hexu-ui naming and checksums across Linux, Windows, and macOS", async () => {
   const targets = [
     resolvePluginTarget("linux", "x64"),
     resolvePluginTarget("win32", "x64"),
@@ -131,7 +131,7 @@ test("builds each staged client once with hexu-ui naming and checksums across Li
     }
     stageBundledPlugins(join(release, "src"), join(release, "plugins"));
     const out = join(release, "aot-plugins");
-    const built = precompileBundledPlugins(
+    const built = await precompileBundledPlugins(
       release,
       (entry, library) => writeFileSync(library, readFileSync(entry)),
       target,
@@ -149,11 +149,11 @@ test("builds each staged client once with hexu-ui naming and checksums across Li
   }
 });
 
-test("a failed client build stops packaging before publishing a checksum", () => {
+test("a failed client build stops packaging before publishing a checksum", async () => {
   const release = fixture();
   mkdirSync(join(release, "plugins/demo"), { recursive: true });
   writeFileSync(join(release, "plugins/demo/index.client.tsx"), "");
-  expect(() =>
+  await expect(
     precompileBundledPlugins(
       release,
       () => {
@@ -161,8 +161,77 @@ test("a failed client build stops packaging before publishing a checksum", () =>
       },
       resolvePluginTarget("linux", "x64"),
     ),
-  ).toThrow("compiler failed");
+  ).rejects.toThrow("compiler failed");
   expect(readdirSync(join(release, "aot-plugins"))).toEqual([]);
+});
+
+test("restores matching client artifacts and rebuilds when source, target, or compiler inputs change", async () => {
+  const cache = { root: fixture(), fingerprint: "compiler-1" };
+  const target = resolvePluginTarget("linux", "x64");
+  let compiles = 0;
+  async function packageClient(source: string, platform = target, fingerprint = cache.fingerprint) {
+    const release = fixture();
+    const plugin = join(release, "plugins", "demo");
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(join(plugin, "index.client.ts"), source);
+    await precompileBundledPlugins(release, (entry, output) => {
+      compiles += 1;
+      writeFileSync(output, readFileSync(entry));
+    }, platform, { cache: { ...cache, fingerprint } });
+    const library = join(release, "aot-plugins", clientLibraryName("demo", sourceHash(plugin), platform));
+    expect(readFileSync(library, "utf8")).toBe(source);
+    expect(readFileSync(library + ".sha256", "utf8").trim()).toBe(
+      createHash("sha256").update(source).digest("hex"),
+    );
+  }
+  await packageClient("one");
+  await packageClient("one");
+  expect(compiles).toBe(1);
+  writeFileSync(join(cache.root, readdirSync(cache.root)[0]!), "corrupt");
+  await packageClient("one");
+  await packageClient("two");
+  await packageClient("one", resolvePluginTarget("win32", "x64"));
+  await packageClient("one", target, "compiler-2");
+  expect(compiles).toBe(5);
+});
+
+test("server workers use separate workspaces and reuse identical bundles in a fresh package", async () => {
+  const cache = { root: fixture(), fingerprint: "runtime-1" };
+  const target = resolvePluginTarget("linux", "x64");
+  const workspaces = new Set<string>();
+  let starts = 0;
+  let releaseWorkers!: () => void;
+  const bothWorkersStarted = new Promise<void>((resolve) => { releaseWorkers = resolve; });
+  async function packageServer() {
+    const release = fixture();
+    mkdirSync(join(release, "plugin-runtime"));
+    writeFileSync(join(release, "plugin-runtime", "revision"), "runtime-1");
+    for (const id of ["alpha", "alpha-copy", "beta"]) {
+      const dir = join(release, "plugins", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "index.server.ts"), id === "beta" ? "beta" : "alpha");
+    }
+    expect(await precompileBundledServerPlugins(release, {
+      target, jobs: 2, cache,
+      bundleServer: async (entry) => readFileSync(entry, "utf8"),
+      compileServer: async (bundle, _runtime, work, output) => {
+        workspaces.add(work);
+        starts += 1;
+        if (starts === 2) releaseWorkers();
+        await bothWorkersStarted;
+        writeFileSync(output, bundle);
+      },
+    })).toEqual(["alpha", "alpha-copy", "beta"]);
+    const out = join(release, "plugin-runtime", "prebuilt");
+    expect(readdirSync(out)).toHaveLength(2);
+    for (const bundle of ["alpha", "beta"]) {
+      expect(readFileSync(join(out, nativeServerExecutableName("runtime-1", bundle)), "utf8")).toBe(bundle);
+    }
+  }
+  await packageServer();
+  expect(workspaces.size).toBe(2);
+  await packageServer();
+  expect(starts).toBe(2);
 });
 
 test("precompiles staged server plugins into plugin-runtime/prebuilt with hexu-paseo cache keys", async () => {
