@@ -24,6 +24,7 @@ flowchart LR
 - **Process lifecycle.** `PaseoBackend` launches the sibling `hexu-paseo-daemon` supervisor. The gateway handles Unix `SIGTERM` and `SIGINT` as graceful shutdown requests and sends `SIGHUP` to the backend for reload. Non-daemon commands run through the sibling `hexu-paseo` CLI. Links to `hexu-server` are resolved first, so siblings come from the release folder.
 - **Client compatibility.** `hexu-paseo` retains pairing, admission, the `relay.paseo.sh` connection, and Paseo E2E handshake and encryption using `daemon-keypair.json`. Forwarding preserves the existing wire protocol and pairing for `hexu-ui` and upstream Paseo UI.
 - **Recording.** The [Parquet plugin](https://github.com/hexuai/hexu/tree/main/plugins/parquet) subscribes to backend events when enabled. It is disabled by default. The Rust [`hexu-parquet` writer](https://github.com/hexuai/hexu/tree/main/plugins/parquet/writer) reads backend-agnostic NDJSON on stdin.
+- **Plugin helpers.** Releases ship `hexu-parquet` and `hexu-agent-freeze` beside `hexu-server`. The gateway passes their paths to the plugins in `HEXU_PARQUET_WRITER` and `HEXU_FREEZE_HELPER`. It keeps a program that the user names in those variables or in `PASEO_PARQUET_WRITER`, and replaces a path inherited from another release.
 
 The gateway waits for the private worker's `/api/health` response before accepting clients. The supervisor publishes the gateway PID and client-facing listener in `paseo.pid` for existing discovery tools. The worker atomically publishes its private port in the gateway's temporary directory on each start. Reload can replace the worker and its private port while the gateway keeps the client-facing listener bound.
 
@@ -69,6 +70,8 @@ The [release workflow](../.github/workflows/release.yml) pins `HEXU_PASEO_COMMIT
 | `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `libhexu-paseo-sherpa` | Speech processing |
 | `hexu-paseo-plugin-compiler` | Native plugin compiler sidecar |
 | `plugin-runtime/build-porffor-plugin-so.mjs` | Compiler for plugin UIs, which hexu-ui runs with Node.js. It uses `esbuild` and `porf` of the same folder and the C compiler of the computer |
+| `hexu-parquet` | Writer of the Parquet plugin |
+| `hexu-agent-freeze` | Process helper of the [Agent Freeze plugin](https://github.com/hexuai/hexu/tree/main/plugins/agent-freeze) |
 | Bundled plugins | First-party extensions from the umbrella repository |
 
 Upstream interop markers (`--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain part of the Paseo compatibility surface.
@@ -97,7 +100,7 @@ flowchart LR
     Bus <--> Services["Native plugins and Hexu services"]
 ```
 
-The event bus will route decrypted frames and events across backends. The built-in, opt-in Parquet sink will reuse the Rust writer so each backend can record through the same path without a manual `cargo install` or a TypeScript plugin build. Moving native plugins and Hexu services into the gateway will reduce the maintenance diff in the Paseo fork.
+The event bus will route decrypted frames and events across backends. The built-in, opt-in Parquet sink will reuse the Rust writer so each backend can record through the same path without a TypeScript plugin. Moving native plugins and Hexu services into the gateway will reduce the maintenance diff in the Paseo fork.
 
 See the [platform roadmap](https://github.com/hexuai/hexu/blob/main/docs/roadmap.md) for the release sequence.
 

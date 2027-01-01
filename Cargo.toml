@@ -1,6 +1,8 @@
 [workspace]
 members = ["launcher"]
 default-members = [".", "launcher"]
+# The release workflow checks out the plugins here, and their helpers are packages of their own.
+exclude = [".deps"]
 resolver = "3"
 
 [package]
