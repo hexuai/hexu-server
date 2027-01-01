@@ -12,7 +12,7 @@
 Test the Rust launcher crate:
 
 ```sh
-HOME=/home/maci gust cargo test --locked -j 64
+gust cargo test --locked -j 64
 ```
 
 Run the Porffor compiler and runtime smoke checks:
