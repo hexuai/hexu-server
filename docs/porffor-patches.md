@@ -10,7 +10,7 @@ Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patch
 - **Rebase:** `1822edd` (`compiler: compile programs from whole-program types`) moved `compiler/{ada,uwebsockets,parse}.js` and `compiler/uwebsockets/porf_uws.cpp` to `compiler/deps/` & `compiler/syntax/`, rewriting `codegen.js`, `render.js`, `builtins/`. Rebase on `main`; verify repro fails before/passes after (`01`, `04`, `36` may be resolved/reshaped).
 - **Checks:** after `compiler/builtins/*.ts` edits, run `node --experimental-import-text compiler/precompile.js` (check if upstream commits `compiler/builtins_precompiled.js`). Run `./selfhost verify` and `node test262/selfhost.js harness --threads=4 --expect-passes=113` (or a relevant subset) for compiler/builtin semantics.
 
-Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/maci0/hexu/blob/main/docs/research/porffor-upstream.md).
+Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/hexuai/hexu/blob/main/docs/research/porffor-upstream.md).
 
 ## Summary
 
@@ -140,7 +140,7 @@ Upstream: Ready (3 lines); `./selfhost verify`.
 
 ### `35`: gc: mark large heaps in a forked snapshot
 
-[35](../porffor/patches/35-gc-mark-large-heaps-in-a-forked-snapshot.patch) (`compiler/render.js`): Linux, live heap >=32 MB: forks child to mark CoW snapshot into shm while parent runs; tracks promoted blocks via `PORF_GC_B_BORN` (4th bit plane), discards cycle if `WeakRef.deref()` sees snapshot-dead object, sweeps weak structures vs snapshot, sweeps dead pages in ~0.5 ms slices (cuts WS/UI stalls; [measurements](https://github.com/maci0/hexu/blob/main/docs/performance/performance.md#daemon-latency-with-a-large-heap)).
+[35](../porffor/patches/35-gc-mark-large-heaps-in-a-forked-snapshot.patch) (`compiler/render.js`): Linux, live heap >=32 MB: forks child to mark CoW snapshot into shm while parent runs; tracks promoted blocks via `PORF_GC_B_BORN` (4th bit plane), discards cycle if `WeakRef.deref()` sees snapshot-dead object, sweeps weak structures vs snapshot, sweeps dead pages in ~0.5 ms slices (cuts WS/UI stalls; [measurements](https://github.com/hexuai/hexu/blob/main/docs/performance/performance.md#daemon-latency-with-a-large-heap)).
 Check: `make porffor-gc-pause-check` ([smoke](../porffor/smoke/gc-pause-smoke.mjs)).
 Upstream: Open issue (`fork`+CoW+shm; share benchmarks + worker-thread interaction).
 

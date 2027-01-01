@@ -15,15 +15,15 @@ on:
         description: Successful release workflow run ID to use for a warm validation
         type: string
       paseo_ref:
-        description: Branch, tag, or commit of maci0/hexu-paseo to compile (empty for HEXU_PASEO_COMMIT)
+        description: Branch, tag, or commit of hexuai/hexu-paseo to compile (empty for HEXU_PASEO_COMMIT)
         type: string
       plugins_ref:
-        description: Branch, tag, or commit of maci0/hexu for bundled plugins (empty for HEXU_PLUGINS_COMMIT)
+        description: Branch, tag, or commit of hexuai/hexu for bundled plugins (empty for HEXU_PLUGINS_COMMIT)
         type: string
 
 env:
   # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
-  # a commit of maci0/hexu-paseo 0.23.3-hexu, one of maci0/hexu main, and a transcribe.cpp release.
+  # a commit of hexuai/hexu-paseo 0.23.3-hexu, one of hexuai/hexu main, and a transcribe.cpp release.
   HEXU_PASEO_COMMIT: 00e88c75cd14bd1092ed1473d3b369d1cd1fcc29
   HEXU_PLUGINS_COMMIT: 7c443f9e89b6b635b4432680d3fb39649cd5718f
   TRANSCRIBE_TAG: v0.6.0
@@ -50,8 +50,8 @@ jobs:
           PLUGINS_REF: ${{ inputs.plugins_ref || env.HEXU_PLUGINS_COMMIT }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          paseo=$(gh api "repos/maci0/hexu-paseo/commits/$(jq -nr --arg ref "$PASEO_REF" '$ref|@uri')" --jq .sha)
-          plugins=$(gh api "repos/maci0/hexu/commits/$(jq -nr --arg ref "$PLUGINS_REF" '$ref|@uri')" --jq .sha)
+          paseo=$(gh api "repos/hexuai/hexu-paseo/commits/$(jq -nr --arg ref "$PASEO_REF" '$ref|@uri')" --jq .sha)
+          plugins=$(gh api "repos/hexuai/hexu/commits/$(jq -nr --arg ref "$PLUGINS_REF" '$ref|@uri')" --jq .sha)
           printf 'paseo=%s\nplugins=%s\n' "$paseo" "$plugins" >> "$GITHUB_OUTPUT"
 
   plugins-linux:
@@ -151,13 +151,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu-paseo
+          repository: hexuai/hexu-paseo
           ref: ${{ needs.sources.outputs.paseo }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu
+          repository: hexuai/hexu
           ref: ${{ needs.sources.outputs.plugins }}
           path: .deps/hexu
           submodules: recursive
@@ -243,13 +243,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu-paseo
+          repository: hexuai/hexu-paseo
           ref: ${{ needs.sources.outputs.paseo }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu
+          repository: hexuai/hexu
           ref: ${{ needs.sources.outputs.plugins }}
           path: .deps/hexu
           submodules: recursive
@@ -334,13 +334,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu-paseo
+          repository: hexuai/hexu-paseo
           ref: ${{ needs.sources.outputs.paseo }}
           path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu
+          repository: hexuai/hexu
           ref: ${{ needs.sources.outputs.plugins }}
           path: .deps/hexu
           submodules: recursive
@@ -438,7 +438,7 @@ jobs:
           CLI: hexu-windows-x64.exe
           SERVER: hexu-server-windows-x64.exe
         run: |
-          gh release download --repo maci0/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
+          gh release download --repo hexuai/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
           (cd cli && sha256sum --check "$CLI.sha256")
           chmod +x "cli/$CLI" "release/$SERVER"
           node scripts/check-release.ts "cli/$CLI" "release/$SERVER"

@@ -10,7 +10,7 @@ Install the Hexu components with the [Hexu installer](https://hexu.ai):
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
-For a standalone download, choose the `hexu-server-<os>-<arch>` artifact for your platform from [server releases](https://github.com/maci0/hexu-server/releases).
+For a standalone download, choose the `hexu-server-<os>-<arch>` artifact for your platform from [server releases](https://github.com/hexuai/hexu-server/releases).
 
 ## Run
 
@@ -27,7 +27,7 @@ The default client-facing address is `127.0.0.1:6767`. Open the UI or run `hexu 
 Test the launcher and gateway from the repository root.
 
 ```sh
-git clone https://github.com/maci0/hexu-server.git
+git clone https://github.com/hexuai/hexu-server.git
 cd hexu-server
 gust cargo test --locked -j 64
 ```
@@ -56,7 +56,7 @@ To build the full release bundle, use [the development guide](docs/development.m
 
 | Repository | Role |
 | --- | --- |
-| [maci0/hexu](https://github.com/maci0/hexu) | Platform documentation, first-party plugins, skills, and examples |
-| [maci0/hexu-cli](https://github.com/maci0/hexu-cli) | CLI and installers |
-| [maci0/hexu-ui](https://github.com/maci0/hexu-ui) | Native desktop, web, and mobile UI |
-| [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo) | Paseo backend |
+| [hexuai/hexu](https://github.com/hexuai/hexu) | Platform documentation, first-party plugins, skills, and examples |
+| [hexuai/hexu-cli](https://github.com/hexuai/hexu-cli) | CLI and installers |
+| [hexuai/hexu-ui](https://github.com/hexuai/hexu-ui) | Native desktop, web, and mobile UI |
+| [hexuai/hexu-paseo](https://github.com/hexuai/hexu-paseo) | Paseo backend |
