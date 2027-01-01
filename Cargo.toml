@@ -32,7 +32,8 @@ rustix = { version = "1", features = ["process"] }
 [profile.release]
 lto = "thin"
 codegen-units = 16
-strip = true
+# Keep symbol names for crash records.
+strip = "debuginfo"
 panic = "abort"
 
 [profile.release.package.hexu-server-launcher]

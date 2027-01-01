@@ -1,6 +1,8 @@
 //! The unpacked service. The payload launcher in main.rs runs this binary.
 mod backend;
 mod capability_scope;
+mod crash;
+mod daemon_log;
 mod gateway;
 mod listener_config;
 
@@ -9,6 +11,7 @@ use std::{env, io, process::Command};
 use backend::paseo::{Launch, PaseoBackend};
 
 fn main() {
+    crash::install();
     match run() {
         Ok(code) => std::process::exit(code),
         Err(error) => {

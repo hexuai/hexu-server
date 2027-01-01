@@ -120,3 +120,38 @@ index 99615c1..d92236a 100644
 -        supervisorPid: process.ppid,
 +        supervisorPid: ownerPid,
        }).catch((err: unknown) => {
+diff --git a/packages/server/src/server/plugins/compiler.ts b/packages/server/src/server/plugins/compiler.ts
+--- a/packages/server/src/server/plugins/compiler.ts
++++ b/packages/server/src/server/plugins/compiler.ts
+@@ -189,6 +189,12 @@ class CompilerSlot {
+         stdio: ["ignore", "inherit", "inherit", "ipc"],
+       });
+     }
++    child.once("exit", (code, signal) => {
++      if (!code && !signal) return;
++      process.stderr.write(
++        `${JSON.stringify({ time: Date.now(), name: "HexuChild", msg: "Child exited", component: "plugin-compiler", childPid: child.pid, code, signal })}\n`,
++      );
++    });
+     const exited = new Promise<void>((resolve) => {
+       child.once("exit", () => resolve());
+       child.on("error", () => {
+diff --git a/packages/server/src/server/plugins/runtime.ts b/packages/server/src/server/plugins/runtime.ts
+--- a/packages/server/src/server/plugins/runtime.ts
++++ b/packages/server/src/server/plugins/runtime.ts
+@@ -2205,7 +2205,14 @@ export class PluginRuntime {
+               this.handleChildMessage(loaded, message);
+             }
+           });
+-          child.on("close", () => {
++          child.on("close", (code, signal) => {
++            // A plugin that was asked to stop is no longer registered.
++            if (signal || (code && (!loaded || this.plugins.get(pluginId) === loaded))) {
++              const childPid = "pid" in child ? child.pid : null;
++              process.stderr.write(
++                `${JSON.stringify({ time: Date.now(), name: "HexuChild", msg: "Child exited", component: "plugin", pluginId, childPid, code, signal })}\n`,
++              );
++            }
+             childClosed = true;
+             session.socket.peerClosed();
+             if (!loaded) {

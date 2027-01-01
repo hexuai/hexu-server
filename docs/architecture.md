@@ -27,6 +27,24 @@ flowchart LR
 
 The gateway waits for the private worker's `/api/health` response before accepting clients. The supervisor publishes the gateway PID and client-facing listener in `paseo.pid` for existing discovery tools. The worker atomically publishes its private port in the gateway's temporary directory on each start. Reload can replace the worker and its private port while the gateway keeps the client-facing listener bound.
 
+## Crash records
+
+`hexu-server` writes one JSON record per distinct crash to `~/.hexu/crashes` (`$HEXU_HOME/crashes`), with mode `0600`. A repeated crash raises `count` in its record. The newest 60 records are kept. hexu-ui reads them for its bug reports.
+
+| `component` | Process | Found by |
+| --- | --- | --- |
+| `hexu-server` | `hexu-server` and its launcher | Panic hook. On Windows the launcher also records a fault of the server. |
+| `hexu-paseo` | `hexu-paseo-daemon` | Exit status |
+| `hexu-paseo` | `hexu-paseo-worker` | Supervisor entries and fatal errors in `daemon.log` |
+| `plugin-compiler`, `plugin` | `hexu-paseo-plugin-compiler`, plugin processes | `HexuChild` entries in `daemon.log`, which `porffor/gateway.patch` adds |
+| `speech-worker` | `hexu-paseo-speech-worker` | Its exit entry in `daemon.log` |
+
+A crash is a fault signal (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`, `SIGSYS`), its Windows equivalent, or a nonzero exit that nobody asked for after the process was ready. `SIGKILL` and `SIGTERM` do not count.
+
+Each record has the process ID, signal or exit code, version, release tag, uptime, backtrace if there is one, and up to 60 lines of the daemon log. Home folders, credentials, mail addresses, and pairing links are removed before the record is written. Of structured log entries only the time, level, names, message, and error are kept.
+
+Not recorded: terminal workers, which outlive the daemon and have no parent that sees their exit status, and the `hexu-parquet` and `hexu-agent-freeze` helpers, which plugins start. A fault of the gateway itself leaves a record only on Windows.
+
 The Rust `Backend` trait defines how the gateway starts, locates, checks, reloads, and stops a backend. A new adapter can serve the same client protocol through the gateway while keeping the CLI, UI, and installer contracts stable.
 
 ## Self-extracting release

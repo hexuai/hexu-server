@@ -270,6 +270,62 @@ async fn crash_during_readiness_is_propagated() {
     assert!(TcpStream::connect(server.public).await.is_err());
 }
 
+/// The crash records, once the server has ended.
+fn crashes(home: &Path) -> Vec<serde_json::Value> {
+    let files = fs::read_dir(home.join("crashes")).into_iter().flatten();
+    files
+        .map(|entry| serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fault_of_the_backend_leaves_a_record() {
+    let mut server = Server::start().await;
+    server.ready().await;
+    drop(TcpStream::connect(server.public).await.unwrap());
+    let pid = server.supervisor().await;
+    // The worker says why before the supervisor goes too.
+    fs::write(
+        server.home.path().join("daemon.log"),
+        concat!(
+            r#"{"pid":7,"daemonVersion":"0.23.3","msg":"Hello"}"#,
+            "\nbad object, token=hunter2\n",
+            r#"{"name":"DaemonRunner","msg":"Worker exited","code":null,"signal":"SIGSEGV"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    kill_process(pid, Signal::ABORT).unwrap();
+    let status = timeout(LIMIT, server.child.wait()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(134));
+    let mut records = crashes(server.home.path());
+    records.sort_by_key(|record| record["process"].to_string());
+    let [supervisor, worker] = records.as_slice() else {
+        panic!("{records:?}")
+    };
+    assert_eq!(supervisor["process"], "hexu-paseo-daemon");
+    assert_eq!(supervisor["signal"], "SIGABRT");
+    assert_eq!(supervisor["pid"], pid.as_raw_nonzero().get());
+    assert_eq!(worker["process"], "hexu-paseo-worker");
+    assert_eq!((&worker["signal"], &worker["version"]), (&"SIGSEGV".into(), &"0.23.3".into()));
+    for record in &records {
+        assert_eq!(record["component"], "hexu-paseo");
+        let log = record["logTail"].to_string();
+        assert!(log.contains("bad object, token=<secret>"), "{log}");
+    }
+}
+
+#[tokio::test]
+async fn a_requested_stop_leaves_no_record() {
+    let mut server = Server::start().await;
+    server.ready().await;
+    drop(TcpStream::connect(server.public).await.unwrap());
+    server.signal(Signal::TERM);
+    let status = timeout(LIMIT, server.child.wait()).await.unwrap().unwrap();
+    assert!(status.success());
+    assert_eq!(crashes(server.home.path()), Vec::<serde_json::Value>::new());
+}
+
 #[tokio::test]
 async fn terminate_during_readiness_reaps_supervisor() {
     Server::start().await.stop(Signal::TERM).await;
