@@ -1,0 +1,99 @@
+name: Precompile release server plugins
+
+on:
+  workflow_call:
+    inputs:
+      host:
+        type: string
+        required: true
+      runners:
+        type: string
+        required: true
+      shards:
+        type: string
+        required: true
+      paseo:
+        type: string
+        required: true
+      plugins:
+        type: string
+        required: true
+
+jobs:
+  compile:
+    name: ${{ inputs.host }} plugin shard ${{ matrix.shard }}
+    runs-on: ${{ fromJSON(inputs.runners) }}
+    continue-on-error: ${{ startsWith(inputs.host, 'darwin-') }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+      HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.paseo }}
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu
+          ref: ${{ inputs.plugins }}
+          path: .deps/hexu
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/release-build-tools
+      - name: Set plugin cache paths
+        shell: bash
+        run: |
+          root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root"
+            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/previous\n' "$root"
+          } >> "$GITHUB_ENV"
+      - name: Find the previous release plugin cache
+        id: plugin-cache
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_ARTIFACT: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
+        run: |
+          node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
+      - name: Restore the previous release plugin cache
+        if: steps.plugin-cache.outputs.run-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ env.HEXU_PLUGIN_CACHE_PREVIOUS }}
+          run-id: ${{ steps.plugin-cache.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Precompile assigned server plugins
+        env:
+          HEXU_SERVER_PLUGIN_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          make porffor-deps
+          make porffor-server-plugin-shard
+          mkdir -p "$HEXU_PLUGIN_CACHE_DIR"
+          printf '%s\n' "$HEXU_SERVER_PLUGIN_SHARD" > "$HEXU_PLUGIN_CACHE_DIR/shard"
+      - name: Upload verified cache records
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hexu-plugin-shard-${{ inputs.host }}-${{ matrix.shard }}
+          path: ${{ env.HEXU_PLUGIN_CACHE_DIR }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+          compression-level: 3
