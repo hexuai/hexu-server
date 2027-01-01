@@ -5,8 +5,8 @@
 - Rust with the toolchain pinned in the [release workflow](../.github/workflows/release.yml).
 - Optional `gust` for distributed Rust compilation. Plain `cargo` supports the same options.
 - Node.js 24+, Zig 0.17.1 on Linux, CMake, Zstd, and Python 3 for native backend builds.
-- A sibling [hexu-paseo](https://github.com/maci0/hexu-paseo/tree/0.23.3-hexu) checkout at the release's backend revision. Set `HEXU_PASEO_DIR` to use a different location.
-- A sibling [hexu](https://github.com/maci0/hexu) checkout for bundled plugins. Set `HEXU_PLUGINS_DIR` to point to a different checkout's `plugins/` directory.
+- A sibling [hexu-paseo](https://github.com/hexuai/hexu-paseo/tree/0.23.3-hexu) checkout at the release's backend revision. Set `HEXU_PASEO_DIR` to use a different location.
+- A sibling [hexu](https://github.com/hexuai/hexu) checkout for bundled plugins. Set `HEXU_PLUGINS_DIR` to point to a different checkout's `plugins/` directory.
 - Go 1.27.5 for the Shared Board helper. Packaging builds it from `shared-board/transport` beside the native plugin in `plugin-runtime/prebuilt/`. Other plugin sets skip it.
 
 ## Build and test
@@ -66,4 +66,4 @@ gust cargo test --locked -j 64 --release -p hexu-server --test gateway benchmark
 Use `hexu-server-v1.0.0` for the first Tokio gateway release and `hexu-server-vX.Y.Z` for future server releases. The server tag versions the bundle independently of its backend and plugins. The [release workflow](../.github/workflows/release.yml) also accepts legacy tags for compatibility.
 
 1. Tag `hexu-server-vX.Y.Z` (or `vX.Y.Z-hexu-N`) and push.
-2. `.github/workflows/release.yml` checks out `maci0/hexu-paseo` and `maci0/hexu` plugins, builds Linux x64 (on `sortie`), Windows x64 (`windows-2025` MSYS2 CLANG64), and optional macOS (`arm64`/`x64`), installs the Linux and Windows builds on clean runners to check that every plugin starts without compiling (`scripts/check-release.ts`), verifies `SHA256SUMS`, and publishes the GitHub release. The backend, the bundled plugins and the speech library come from `HEXU_PASEO_COMMIT`, `HEXU_PLUGINS_COMMIT` and `TRANSCRIBE_TAG`: raise them in a pull request to ship newer ones.
+2. `.github/workflows/release.yml` checks out `hexuai/hexu-paseo` and `hexuai/hexu` plugins, builds Linux x64 (on `sortie`), Windows x64 (`windows-2025` MSYS2 CLANG64), and optional macOS (`arm64`/`x64`), installs the Linux and Windows builds on clean runners to check that every plugin starts without compiling (`scripts/check-release.ts`), verifies `SHA256SUMS`, and publishes the GitHub release. The backend, the bundled plugins and the speech library come from `HEXU_PASEO_COMMIT`, `HEXU_PLUGINS_COMMIT` and `TRANSCRIBE_TAG`: raise them in a pull request to ship newer ones.

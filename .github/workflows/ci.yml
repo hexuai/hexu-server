@@ -96,7 +96,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: maci0/hexu-paseo
+          repository: hexuai/hexu-paseo
           ref: 00e88c75cd14bd1092ed1473d3b369d1cd1fcc29
           path: .deps/hexu-paseo
           persist-credentials: false
