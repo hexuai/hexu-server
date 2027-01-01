@@ -59,6 +59,11 @@ jobs:
       - uses: ./.github/actions/zig-cache
         with:
           workload: hexu-server
+      - name: Cache the static libraries for smoke checks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: builds/static/x86_64-linux-musl-*
+          key: porffor-smoke-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml', 'Makefile', 'deps/static/**', 'deps/pty/pty.c', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
       - name: Use persistent target cache (self-hosted)
         if: runner.environment == 'self-hosted'
         run: |
