@@ -1,0 +1,17 @@
+[package]
+name = "hexu-server-launcher"
+version = "0.23.0"
+edition = "2024"
+description = "Self-extracting launcher for hexu-server, hexu's native background service"
+
+[dependencies]
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[[bin]]
+name = "hexu-server-launcher"
+path = "../src/main.rs"
