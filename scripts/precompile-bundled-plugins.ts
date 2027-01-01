@@ -418,8 +418,11 @@ export async function precompileBundledServerPlugins(
     if (!existsSync(output) && !bundles.has(fileName)) bundles.set(fileName, { id, bundle, output });
     ids.push(id);
   }
-  const workers = Math.max(1, Math.min(options.jobs ?? defaultJobs(), bundles.size));
-  const budget = Number(process.env.PORFFOR_JOBS) || Math.min(8, availableParallelism());
+  const requestedBudget = Number(process.env.PORFFOR_JOBS);
+  const budget = Number.isSafeInteger(requestedBudget) && requestedBudget > 0
+    ? requestedBudget
+    : Math.min(8, availableParallelism());
+  const workers = Math.max(1, Math.min(options.jobs ?? defaultJobs(), bundles.size, budget));
   const jobsPerWorker = Math.max(1, Math.floor(budget / workers));
   const workDir = mkdtempSync(join(prebuiltDir, ".work-"));
   try {
