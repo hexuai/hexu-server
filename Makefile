@@ -476,7 +476,7 @@ release-core-sidecars: porffor-supervisor porffor-terminal-worker porffor-speech
 
 release-core-runtime: porffor-plugin-runtime
 	mkdir -p "$(RELEASE_CORE_PART)"
-	cp -P -R "$(PLUGIN_RUNTIME)" "$(RELEASE_CORE_PART)/"
+	$(if $(EXE),cp -L -R "$(PLUGIN_RUNTIME)" "$(RELEASE_CORE_PART)/",cp -P -R "$(PLUGIN_RUNTIME)" "$(RELEASE_CORE_PART)/")
 
 include $(ROOT)/mk/release-package.mk
 
