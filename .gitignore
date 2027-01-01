@@ -3,5 +3,4 @@
 /dist
 /.scratch
 /deps/tp3-napi/*.node
-/deps/xterm/upstream
 .deps/
