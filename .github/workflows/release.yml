@@ -69,10 +69,15 @@ jobs:
           mkdir -p "$archive_dir"
           archive="$archive_dir/$ZIG_BUILD.tar.xz"
           if ! [[ -f "$archive" ]] || ! printf '%s  %s\n' "$ZIG_SHA256" "$archive" | sha256sum -c - >/dev/null 2>&1; then
-            tmp=$(mktemp "$archive_dir/zig.XXXXXX")
-            curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
-            printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
-            mv -f "$tmp" "$archive"
+            (
+              tmp=$(mktemp "$archive_dir/zig.XXXXXX")
+              trap 'rm -f -- "$tmp"' EXIT
+              curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+                --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+                "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
+              printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
+              mv -f "$tmp" "$archive"
+            )
           fi
           tar -xf "$archive" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
