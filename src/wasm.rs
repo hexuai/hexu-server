@@ -9,8 +9,8 @@ use wasmi::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const MESSAGE: usize = 16 * 1024;
-const FRAME: u64 = 1024 * 1024;
+const MESSAGE: usize = 512 * 1024;
+const FRAME: u64 = 2 * 1024 * 1024;
 
 struct Guest {
     store: Store<StoreLimits>,
@@ -39,7 +39,7 @@ impl Guest {
         let limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
-            .memory_size(4 * 1024 * 1024)
+            .memory_size(16 * 1024 * 1024)
             .tables(1)
             .table_elements(4096)
             .trap_on_grow_failure(true)
@@ -63,8 +63,8 @@ impl Guest {
     }
 
     fn call(&mut self, request: &Value) -> Result<Value> {
-        self.store.set_fuel(2_000_000)?;
         if request.is_null() {
+            self.store.set_fuel(20_000_000)?;
             if let Some(shutdown) = self.shutdown {
                 shutdown.call(&mut self.store, ())?;
             }
@@ -74,6 +74,9 @@ impl Guest {
         if bytes.len() > MESSAGE {
             return Err("oversized request".into());
         }
+        // Large JSON strings and Unicode searches need fuel proportional to wire size.
+        self.store
+            .set_fuel(20_000_000 + bytes.len() as u64 * 1024)?;
         let ptr = self.input.call(&mut self.store, ())? as u32 as usize;
         self.memory.write(&mut self.store, ptr, bytes)?;
         let packed = self.eval.call(&mut self.store, bytes.len() as i32)? as u64;
