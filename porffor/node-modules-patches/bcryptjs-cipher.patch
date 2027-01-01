@@ -1,0 +1,29 @@
+--- a/node_modules/bcryptjs/index.js
++++ b/node_modules/bcryptjs/index.js
+@@ -735,7 +735,26 @@
+  * @returns {Array.<number>}
+  * @inner
+  */
++const nativeCipher = typeof process !== "undefined" && process.versions?.v8 === "0.0.0";
++
++// The subkeys are Int32Arrays allocated by _crypt; unsigned C ops preserve 32-bit wrapping.
++function encipherNative(words, offset, subkeys, substitution) {
++  let l = words[offset] | 0, r = words[offset + 1] | 0;
++  Porffor.c`{
++    const u32 *s = (const u32 *)porf_node_u8(${substitution}), *k = (const u32 *)porf_node_u8(${subkeys});
++    u32 x = (u32)(i32)${l} ^ k[0], y = (u32)(i32)${r};
++    for (unsigned i = 1; i < 17; i++) {
++      u32 n = ((s[x >> 24] + s[256 + ((x >> 16) & 255)]) ^ s[512 + ((x >> 8) & 255)]) + s[768 + (x & 255)];
++      u32 t = x; x = y ^ n ^ k[i]; y = t;
++    }
++    ${l} = (i32)(y ^ k[17]); ${r} = (i32)x;
++  }`;
++  words[offset] = l; words[offset + 1] = r;
++  return words;
++}
++
+ function _encipher(lr, off, P, S) {
++  if (nativeCipher) return encipherNative(lr, off, P, S);
+   // This is our bottleneck: 1714/1905 ticks / 90% - see profile.txt
+   var n,
+     l = lr[off],

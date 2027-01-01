@@ -1,0 +1,13 @@
+2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8  https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
+98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f  https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz
+c0bf26fb6bee71201992fed8b331d5788041f95c5a38697f10d4926787502916  https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-static-lib.tar.bz2
+26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed  https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
+279f3f67a24bb9921fe999ca6cd5e332fade8d515873ef9ba054b70e70a31d9e  https://github.com/libuv/libuv/archive/refs/tags/v1.53.0.tar.gz
+02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584  https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62  https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz
+af0d7d2cef91fc243cf4ad98570b03d1f26f5e0227cad0f5f4a7376e2feb3160  https://raw.githubusercontent.com/ada-url/ada/v4.0.0/LICENSE-MIT
+cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/LICENSE
+2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c  https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE
+0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2  https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt
+c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4  https://raw.githubusercontent.com/uNetworking/uWebSockets/360c276d609d59af56ae6932adb95154ace9f15f/LICENSE
+1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8  https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz

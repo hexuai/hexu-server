@@ -1,0 +1,26 @@
+diff --git a/runtime/node/internal/fs/watchers.js b/runtime/node/internal/fs/watchers.js
+index 730a731..c147d82 100644
+--- a/runtime/node/internal/fs/watchers.js
++++ b/runtime/node/internal/fs/watchers.js
+@@ -42,6 +42,8 @@ const eventNew = id => {
+   Porffor.c`{
+   porf_uv_handle *h = porf_uv_new(porf_jv_val(${id}));
+   uv_fs_event_init(porf_uv_loop, &h->h.fs_event);
++  // like signals, an unreferenced watcher still wakes a loop that a js timer keeps alive
++  porf_uv_signals++;
+   ${p} = (f64)(u64)h;
+ }`;
+   return p;
+diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
+index 636559d..a95e669 100644
+--- a/runtime/node/internal/uv.js
++++ b/runtime/node/internal/uv.js
+@@ -83,7 +83,7 @@ static void porf_uv_shutdown_cb(uv_shutdown_t *req, i32 status) {
+ }
+ 
+ static void porf_uv_close_cb(uv_handle_t *h) {
+-  if (h->type == UV_SIGNAL) porf_uv_signals--;
++  if (h->type == UV_SIGNAL || h->type == UV_FS_EVENT) porf_uv_signals--;
+   porf_uv_push(PORF_UV_CLOSE, PORF_UV_ID(h), 0, NULL, 0);
+   free(h);
+ }

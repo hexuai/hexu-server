@@ -1,0 +1,18 @@
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -3252,6 +3252,15 @@
+   const u32 lo = porf_gc_claim_pages(npg);
+   if (lo == 0) {
+     fprintf(stderr, "porffor: out of memory (span %u pages; heap_top=%u)\\n", npg, porf_heap_top);
++    u32 run = 0, largest = 0;
++    const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
++    for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
++      if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) != 0u) {
++        if (++run > largest) largest = run;
++      } else run = 0;
++    }
++    fprintf(stderr, "porffor: span allocation details (req=%u type=%u live_bytes=%llu free_pages=%u largest_free_run=%u)\\n",
++      bytes, typeId, (unsigned long long)porf_gc_last_live_bytes, porf_gc_free_page_count, largest);
+     abort();
+   }
+   porf_gc_span_bytes += (i64)npg * (i64)PORF_GC_SPAGE;

@@ -1,0 +1,21 @@
+diff --git a/runtime/node/child_process.js b/runtime/node/child_process.js
+index a7966b0..2fb0c41 100644
+--- a/runtime/node/child_process.js
++++ b/runtime/node/child_process.js
+@@ -262,6 +262,8 @@ const spawnError = (syscall, file, code, errno, spawnargs) => Object.assign(new
+ 
+ export const spawnSync = (file, args, options) => {
+   options = { maxBuffer: 1024 * 1024, ...normalizeSpawnArguments(file, args, options) };
++  // an explicit undefined or null overrides the default and means no limit, as in Node
++  options.maxBuffer ??= Infinity;
+   validateNumber(options.maxBuffer, 'options.maxBuffer', 0);
+   const { stdio, modes } = stdioModes(options.stdio, true);
+ 
+@@ -491,6 +493,7 @@ export const execFile = (file, args, options, callback) => {
+     options = {};
+   }
+   options = { encoding: 'utf8', maxBuffer: 1024 * 1024, killSignal: 'SIGTERM', ...options };
++  if (options.maxBuffer === undefined) options.maxBuffer = Infinity;
+   validateNumber(options.maxBuffer, 'options.maxBuffer', 0);
+   const child = spawn(file, args, { ...options, timeout: 0 });
+   const command = options._command ?? [ file, ...(args ?? []) ].join(' ');

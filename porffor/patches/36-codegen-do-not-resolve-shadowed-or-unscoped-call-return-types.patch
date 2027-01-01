@@ -1,0 +1,36 @@
+diff --git a/compiler/codegen.js b/compiler/codegen.js
+index fe2b593..5937715 100644
+--- a/compiler/codegen.js
++++ b/compiler/codegen.js
+@@ -1791,14 +1791,28 @@ const getNodeType = (scope, node) => {
+     }
+     if (ret == null) {
+       // x.call(...) has x's return type, except comptime builtins
+-      if (name == null && node.callee.type === 'MemberExpression' && node.callee.property.name === 'call' && !builtinFuncs[node.callee.object.name]?.comptime) name = node.callee.object.name;
++      let callee = node.callee;
++      if (name == null && callee.type === 'MemberExpression' && !callee.computed && callee.property.name === 'call' && callee.object.type === 'Identifier' && !builtinFuncs[callee.object.name]?.comptime) {
++        callee = callee.object;
++        name = callee.name;
++      }
+       if (name != null) {
+-        const func = resolveNamedFunction(scope, name) ?? funcByName(name);
++        const isBuiltinMember = callee._builtinMember && name in builtinFuncs;
++        let func = null;
++        if (!isBuiltinMember) {
++          const [ variable, isGlobal ] = callee.type === 'Identifier' ? lookupName(scope, name) : [];
++          const isLocal = variable != null && !(isGlobal && hasScopedNamedFunction(scope, name));
++          const closureBacked = callee.type === 'Identifier' && (callee._closureFunc || scope.closureCaptures?.[name] || (!callee._skipClosureOwnLocals && scope.closureOwnLocals?.[name]));
++          if (!isLocal && !closureBacked) {
++            func = resolveNamedFunction(scope, name);
++            if (callee.start != null && !callee._resolvedBinding && !globalThis.precompile && expressionNamed(func)) func = null;
++          }
++        }
+         if (node.type === 'CallExpression' && (func?.generator || func?.async)) ret = func.async
+           ? (func.generator ? TYPES.__porffor_asyncgenerator : TYPES.promise)
+           : TYPES.__porffor_generator;
+         else if (func?.returnType != null) ret = func.returnType;
+-        else if (name in builtinFuncs && builtinFuncs[name].returnType != null && !builtinShadowed(scope, name)) ret = builtinFuncs[name].returnType;
++        else if (name in builtinFuncs && builtinFuncs[name].returnType != null && (isBuiltinMember || !builtinShadowed(scope, name))) ret = builtinFuncs[name].returnType;
+       }
+     }
+   }

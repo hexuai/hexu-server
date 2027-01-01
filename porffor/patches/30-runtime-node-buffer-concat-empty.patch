@@ -1,0 +1,12 @@
+diff --git a/runtime/node/buffer.js b/runtime/node/buffer.js
+index 6666666..7777777 100644
+--- a/runtime/node/buffer.js
++++ b/runtime/node/buffer.js
+@@ -204,6 +204,7 @@ Buffer.isEncoding = encoding => {
+ };
+ 
+ Buffer.concat = function concat(list, length) {
++  if (list.length === 0) return Buffer.alloc(0);
+   if (length === undefined) {
+     length = 0;
+     for (let i = 0; i < list.length; i++) length += list[i].byteLength;

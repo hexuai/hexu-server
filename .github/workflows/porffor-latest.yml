@@ -1,0 +1,49 @@
+name: Porffor latest
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: porffor-latest
+
+jobs:
+  update:
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Install native build dependencies
+        run: |
+          if ! dpkg -s build-essential pkg-config libuv1-dev libssl-dev libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
+              libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+          fi
+      - name: Pin latest Porffor release and run smoke checks
+        run: make porffor-latest PORFFOR_JOBS=$(nproc)
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- porffor-revision; then exit 0; fi
+          revision=$(cat porffor-revision)
+          branch="porffor-${revision:0:12}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git commit -m "Update Porffor to ${revision:0:12}" -- porffor-revision
+          git push origin "$branch"
+          gh pr create --head "$branch" --title "Update Porffor to ${revision:0:12}" \
+            --body "Compiler patches apply and the native smoke checks pass. Run the hexu-server release workflow on this branch before merging."
+          gh workflow run release.yml --ref "$branch"

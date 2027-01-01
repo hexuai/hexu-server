@@ -1,0 +1,53 @@
+diff --git a/compiler/builtins/_internal_hashtable.ts b/compiler/builtins/_internal_hashtable.ts
+index fb7e1f6..a2d0dd4 100644
+--- a/compiler/builtins/_internal_hashtable.ts
++++ b/compiler/builtins/_internal_hashtable.ts
+@@ -4,6 +4,39 @@
+ // deleted dense entries: key type byte 0xff (value 0)
+ // the last entry of a replaced keys array is the new array, for live iterators
+ 
++// Hash inline (< 2^51) and heap BigInts identically over canonical (sign, limb count, limbs).
++export const __Porffor_hashBigInt = (x: f64): i32 => {
++  const isInline: boolean = x < 2251799813685248;
++  let hash: i32 = 0x517cc1b7, neg: i32 = 0, len: i32 = 0, top: i32 = 0, lo: i32 = 0, hi: i32 = 0, ptr: i32 = 0;
++  if (isInline) {
++    if (x < 0) {
++      neg = 1;
++      x = -x;
++    }
++    hi = Math.floor(x / 4294967296);
++    lo = (x - hi * 4294967296) | 0;
++    len = hi != 0 ? 2 : lo != 0 ? 1 : 0;
++  } else {
++    ptr = x - 2251799813685248;
++    neg = Porffor.IR.loadI32(ptr, 0) != 0 ? 1 : 0;
++    len = Porffor.IR.loadI32(ptr, 4);
++    while (len > 0 && Porffor.IR.loadI32(ptr + (len - 1) * 4, 8) == 0) len -= 1;
++  }
++  hash = Math.imul(Math.imul(hash ^ (len > 0 ? neg : 0), 0x9e3779b1) ^ len, 0x85ebca6b);
++  if (isInline) {
++    if (len >= 1) hash = Math.imul(hash ^ lo, 0xc2b2ae35);
++    if (len == 2) hash = Math.imul(hash ^ hi, 0xc2b2ae35);
++    top = len == 2 ? hi : lo;
++  } else {
++    const step: i32 = len > 32 ? (len >>> 4) : 1;
++    for (let i: i32 = 0; i < len; i += step) hash = Math.imul(hash ^ Porffor.IR.loadI32(ptr + i * 4, 8), 0xc2b2ae35);
++    if (len > 0) top = Porffor.IR.loadI32(ptr + (len - 1) * 4, 8);
++  }
++  if (len > 0) hash = Math.imul(hash ^ top, 0x7feb352d);
++  hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
++  return hash ^ (hash >>> 15);
++};
++
+ export const __Porffor_hashIdentity = (key: any): i32 => {
+   let hash: i32 = Porffor.IR.ptr(key);
+   hash = hash >>> 3;
+@@ -31,6 +64,8 @@ export const __Porffor_hashSvz = (key: any): i32 => {
+     return hash;
+   }
+ 
++  if (t == Porffor.TYPES.bigint) return __Porffor_hashBigInt(key);
++
+   return __Porffor_hashIdentity(key);
+ };
+ 

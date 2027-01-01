@@ -1,0 +1,15 @@
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -3043,9 +3043,11 @@
+   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
+   u32 resume = porf_gc_run_cursor;
+   if (resume < base || resume >= top) resume = base;
++  const u32 wrap = top - resume >= npg - 1u ? resume + npg - 1u : top;
+   for (int pass = 0; pass < 2 && lo == 0; pass++) {
++    if (pass == 1 && resume == base) break;
+     const u32 from = pass == 0 ? resume : base;
+-    const u32 until = pass == 0 ? top : resume;
++    const u32 until = pass == 0 ? top : wrap;
+     u32 run = 0, start = 0;
+     for (u32 pg = from; pg < until; pg++) {
+       if (run == 0 && (pg & 63u) == 0u && porf_gc_free_pages[pg >> 6] == 0ull) {

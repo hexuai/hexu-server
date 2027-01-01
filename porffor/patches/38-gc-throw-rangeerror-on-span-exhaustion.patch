@@ -1,0 +1,13 @@
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -3331,3 +3331,4 @@
+     bytes, (unsigned long long)(porf_gc_live_bytes / 1048576ull), porf_heap_top);
+-  abort();
++  // Throwing here would allocate another small object.
++  exit(1);
+ }
+@@ -3348,3 +3349,3 @@
+       bytes, typeId, (unsigned long long)porf_gc_last_live_bytes, porf_gc_free_page_count, largest);
+-    abort();
++    porf_throw_new(${TYPES.rangeerror}, 0);
+   }

@@ -1,0 +1,71 @@
+diff --git a/runtime/node/crypto.js b/runtime/node/crypto.js
+index fdb422d..eba840b 100644
+--- a/runtime/node/crypto.js
++++ b/runtime/node/crypto.js
+@@ -400,7 +400,11 @@ const hashUpdate = (ctx, data) => {
+ 
+ const hashCopy = ctx => {
+   let out = 0;
+-  Porffor.c`${out} = (f64)(u64)EVP_MD_CTX_dup((EVP_MD_CTX*)(u64)porf_jv_val(${ctx}));`;
++  Porffor.c`{
++  EVP_MD_CTX *copy = EVP_MD_CTX_new();
++  if (copy && EVP_MD_CTX_copy_ex(copy, (EVP_MD_CTX*)(u64)porf_jv_val(${ctx})) == 1) ${out} = (f64)(u64)copy;
++    else EVP_MD_CTX_free(copy);
++}`;
+   return out;
+ };
+ 
+diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
+index 5b0dc7c..bc19319 100644
+--- a/runtime/node/internal/uv.js
++++ b/runtime/node/internal/uv.js
+@@ -516,7 +516,11 @@ export const tcpBind = (handle, host, port, flags) => {
+   struct sockaddr_storage addr;
+   const i32 f = (i32)porf_jv_val(${flags});
+   ${err} = porf_uv_sockaddr(${host}, porf_jv_val(${port}), &addr);
++#if UV_VERSION_HEX >= 0x013100
+   if (${err} == 0) ${err} = uv_tcp_bind(&PORF_UV_H(${handle})->h.tcp, (struct sockaddr*)&addr, (f & 1 ? UV_TCP_IPV6ONLY : 0) | (f & 2 ? UV_TCP_REUSEPORT : 0));
++#else
++  if (${err} == 0) ${err} = (f & 2) ? UV_ENOTSUP : uv_tcp_bind(&PORF_UV_H(${handle})->h.tcp, (struct sockaddr*)&addr, f & 1 ? UV_TCP_IPV6ONLY : 0);
++#endif
+ }`;
+   return err;
+ };
+@@ -751,7 +755,11 @@ export const udpBind = (handle, host, port, flags) => {
+   struct sockaddr_storage addr;
+   const i32 f = (i32)porf_jv_val(${flags});
+   ${err} = porf_uv_sockaddr(${host}, porf_jv_val(${port}), &addr);
++#if UV_VERSION_HEX >= 0x013100
+   if (${err} == 0) ${err} = uv_udp_bind(&PORF_UV_H(${handle})->h.udp, (struct sockaddr*)&addr, (f & 1 ? UV_UDP_IPV6ONLY : 0) | (f & 2 ? UV_UDP_REUSEADDR : 0) | (f & 4 ? UV_UDP_REUSEPORT : 0));
++#else
++  if (${err} == 0) ${err} = (f & 4) ? UV_ENOTSUP : uv_udp_bind(&PORF_UV_H(${handle})->h.udp, (struct sockaddr*)&addr, (f & 1 ? UV_UDP_IPV6ONLY : 0) | (f & 2 ? UV_UDP_REUSEADDR : 0));
++#endif
+ }`;
+   return err;
+ };
+diff --git a/runtime/node/tls.js b/runtime/node/tls.js
+index 3a2ecbe..d7063d5 100644
+--- a/runtime/node/tls.js
++++ b/runtime/node/tls.js
+@@ -1003,7 +1003,11 @@ const caCertificates = (useSystem, useExtra) => {
+   Porffor.c`{
+   X509_STORE *s = X509_STORE_new();
+   porf_tls_load_roots(s, (i32)porf_jv_val(${useSystem}), (i32)porf_jv_val(${useExtra}));
++#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+   STACK_OF(X509_OBJECT) *objects = X509_STORE_get1_objects(s);
++#else
++  STACK_OF(X509_OBJECT) *objects = X509_STORE_get0_objects(s);
++#endif
+   BIO *b = BIO_new(BIO_s_mem());
+   for (i32 i = 0; i < sk_X509_OBJECT_num(objects); i++) {
+     X509 *cert = X509_OBJECT_get0_X509(sk_X509_OBJECT_value(objects, i));
+@@ -1013,7 +1017,9 @@ const caCertificates = (useSystem, useExtra) => {
+   const long len = BIO_get_mem_data(b, &data);
+   ${list} = porf_bstr_of(data, len);
+   BIO_free(b);
++#if OPENSSL_VERSION_NUMBER >= 0x30300000L
+   sk_X509_OBJECT_pop_free(objects, X509_OBJECT_free);
++#endif
+   X509_STORE_free(s);
+ }`;
+   return list.split(/\n(?=-----BEGIN)/).filter(Boolean).map(pem => pem.trimEnd());

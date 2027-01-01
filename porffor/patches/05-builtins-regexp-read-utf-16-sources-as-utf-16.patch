@@ -1,0 +1,68 @@
+diff --git a/compiler/builtins/regexp.ts b/compiler/builtins/regexp.ts
+index c6ed957..2eefb45 100644
+--- a/compiler/builtins/regexp.ts
++++ b/compiler/builtins/regexp.ts
+@@ -3994,6 +3994,55 @@ export const __Porffor_regex_interpretFrom = (regexp: RegExp, input: any, mode:
+   return result;
+ };
+ 
++export const __Porffor_regex_escapeWide = (src: i32, pattern: any): any => {
++  const len: i32 = Porffor.IR.loadI32(src, 0);
++  let i: i32 = 0;
++  for (; i < len; i++) {
++    const c: i32 = Porffor.IR.loadU16(src + i * 2, 4);
++    if (Porffor.fastOr(c == 47, c == 10, c == 13, c == 0x2028, c == 0x2029)) break;
++    if (c == 92) i += 1;
++  }
++  if (i >= len) return pattern;
++  const out: i32 = Porffor.malloc(len * 12 + 8);
++  let j: i32 = 0;
++  let inClass: boolean = false;
++  for (i = 0; i < len; i++) {
++    const c: i32 = Porffor.IR.loadU16(src + i * 2, 4);
++    if (c == 92) {
++      Porffor.IR.storeU16(out + j * 2, 4, c);
++      j += 1;
++      i += 1;
++      if (i < len) {
++        Porffor.IR.storeU16(out + j * 2, 4, Porffor.IR.loadU16(src + i * 2, 4));
++        j += 1;
++      }
++      continue;
++    }
++    if (c == 91) inClass = true;
++    else if (c == 93) inClass = false;
++    const esc: i32 = c == 47 && !inClass ? 47 : c == 10 ? 110 : c == 13 ? 114 : 0;
++    if (esc != 0) {
++      Porffor.IR.storeU16(out + j * 2, 4, 92);
++      Porffor.IR.storeU16(out + (j + 1) * 2, 4, esc);
++      j += 2;
++    } else if (c == 0x2028 || c == 0x2029) {
++      // emit \u2028 or \u2029
++      Porffor.IR.storeU16(out + j * 2, 4, 92);
++      Porffor.IR.storeU16(out + (j + 1) * 2, 4, 117);
++      Porffor.IR.storeU16(out + (j + 2) * 2, 4, 50);
++      Porffor.IR.storeU16(out + (j + 3) * 2, 4, 48);
++      Porffor.IR.storeU16(out + (j + 4) * 2, 4, 50);
++      Porffor.IR.storeU16(out + (j + 5) * 2, 4, c == 0x2028 ? 56 : 57);
++      j += 6;
++    } else {
++      Porffor.IR.storeU16(out + j * 2, 4, c);
++      j += 1;
++    }
++  }
++  Porffor.IR.storeI32(out, 0, j);
++  return Porffor.as(out, Porffor.TYPES.string);
++};
++
+ export const __RegExp_prototype_source$get = function (this: any) {
+   if (Porffor.type(this) != Porffor.TYPES.regexp) {
+     if (Porffor.object.isObject(this)) if (this === __Porffor_object_getHiddenPrototype(Porffor.TYPES.regexp)) return '(?:)';
+@@ -4003,6 +4052,7 @@ export const __RegExp_prototype_source$get = function (this: any) {
+   const srcType: i32 = Porffor.IR.loadU8(this, 22);
+   if (src == 0 || (src as bytestring).length == 0) return '(?:)';
+   const pattern: any = Porffor.as(src, srcType);
++  if (srcType == Porffor.TYPES.string) return __Porffor_regex_escapeWide(src, pattern);
+ 
+   // escape bare '/' and line terminators so /source/flags round-trips (EscapeRegExpPattern)
+   let needsEscape: boolean = false;

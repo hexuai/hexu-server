@@ -1,0 +1,417 @@
+diff --git a/compiler/render.js b/compiler/render.js
+index b4b9b19..cbe3dd6 100644
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -2770,6 +2770,32 @@ static i64 porf_gc_claimed_since_full = 0;
+ static i64 porf_gc_promoted_since_full = 0;
+ static u64 porf_gc_young_survived = 0;
+ static int porf_gc_minor_mode = 0;
++
++// Background full GC (Linux): a forked child marks a CoW snapshot; the parent sweeps in 0.5 ms slices.
++#if defined(__linux__) && !defined(__TINYC__)
++#define PORF_GC_BACKGROUND 1
++#else
++#define PORF_GC_BACKGROUND 0
++#endif
++enum { PORF_GC_B_BORN = 3u, PORF_GC_BG_IDLE = 0, PORF_GC_BG_MARKING = 1, PORF_GC_BG_SWEEPING = 2, PORF_GC_BG_NURSERY = 8388608u, PORF_GC_BG_SLICE_US = 500 };
++#define PORF_GC_BG_MIN_LIVE 33554432ull
++static int porf_gc_bg_state, porf_gc_bg_weak, porf_gc_bg_idle;
++static u32 porf_gc_bg_cursor, porf_gc_bg_end;
++static u64* porf_gc_bg_marks;
++static i64 porf_gc_bg_next_ms;
++static inline int porf_gc_in_background(void) { return PORF_GC_BACKGROUND && porf_gc_last_live_bytes >= PORF_GC_BG_MIN_LIVE; }
++static inline int porf_gc_bg_unswept(u32 pg) { return porf_gc_bg_state != PORF_GC_BG_IDLE && pg >= porf_gc_bg_cursor && pg < porf_gc_bg_end; }
++static inline int porf_gc_bg_dead(u32 body) {
++  if (porf_gc_bg_state != PORF_GC_BG_SWEEPING) return 0;
++  u32 pg = body >> PORF_GC_SPAGE_SHIFT;
++  if (porf_gc_page_kind[pg] == PORF_GC_PK_SMALL && (porf_gc_pages[pg].flags & PORF_GC_PF_TAIL)) pg = porf_gc_pages[pg].aux;
++  if (!porf_gc_bg_unswept(pg)) return 0;
++  const u32 g = porf_gc_gran(body);
++  const u64* w = porf_gc_meta + porf_gc_widx(g);
++  return (((w[PORF_GC_B_ALLOC] & ~w[PORF_GC_B_YOUNG] & ~w[PORF_GC_B_BORN] & ~porf_gc_bg_marks[g >> 6]) >> (g & 63u)) & 1ull) != 0ull;
++}
++static int porf_gc_bg_start(void), porf_gc_bg_step(int no_young);
++static void porf_gc_bg_cancel(void), porf_gc_bg_keep(jsbits target);
+ static int porf_gc_scan_young_seen = 0;
+ 
+ struct porf_gc_list {
+@@ -3079,7 +3105,7 @@ static u32 porf_gc_claim_pages(u32 npg) {
+     lo = porf_gc_pool_run(npg);
+   }
+   if (lo == 0) {
+-    if (porf_gc_full_due((i64)npg * (i64)PORF_GC_SPAGE)) {
++    if (!porf_gc_in_background() && porf_gc_full_due((i64)npg * (i64)PORF_GC_SPAGE)) {
+       porf_gc_collect(0);
+       lo = porf_gc_pool_run(npg);
+     }
+@@ -3506,6 +3532,7 @@ static int porf_gc_is_marked_js(f64 value, i32 type) {
+   if (porf_gc_in_static(body)) return porf_gc_static_is_marked(body, type);
+   const u32 g = porf_gc_gran(body);
+   if (porf_gc_bit(PORF_GC_B_ALLOC, g) == 0u) return 0;
++  if (porf_gc_bg_weak) return !porf_gc_bg_dead((u32)body);
+   if (porf_gc_minor_mode && porf_gc_bit(PORF_GC_B_YOUNG, g) == 0u) return 1;
+   return porf_gc_bit(PORF_GC_B_MARK, g) != 0u;
+ }
+@@ -4213,7 +4240,7 @@ static i32 porf_gc_array_entries_shallow(i32 arr, u32* len_out) {
+   const i32 entries = *(u32*)(MEM + arr + 4);
+   const u32 capacity = *(u32*)(MEM + arr + 8);
+   if (len > capacity) len = capacity;
+-  if (entries != arr + 16) porf_gc_mark_body(entries);
++  if (entries != arr + 16 && !porf_gc_bg_weak) porf_gc_mark_body(entries);
+   *len_out = len;
+   return entries;
+ }
+@@ -4316,6 +4343,7 @@ static jsbits* porf_weak_kept = NULL;
+ static i32 porf_weak_kept_len = 0, porf_weak_kept_cap = 0;
+ static u32 porf_weak_job = 1;
+ ${st}void porf_weak_keep(u32 ref) {
++  if (porf_gc_bg_state == PORF_GC_BG_MARKING) porf_gc_bg_keep(*(jsbits*)(MEM + ref));
+   if (*(u32*)(MEM + ref + 8) == porf_weak_job) return;
+   *(u32*)(MEM + ref + 8) = porf_weak_job;
+   if (porf_weak_kept_len == porf_weak_kept_cap) {
+@@ -4381,7 +4409,7 @@ ${st}u32 porf_finalization_take(void) {
+ 
+ // weakmap values and underlying objects can each make the other reachable
+ static void porf_gc_process_weakmaps(void) {
+-  while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
++  if (!porf_gc_bg_weak) while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
+   porf_gc_sweep_weakmaps();
+   porf_gc_clear_weakrefs();
+   porf_gc_sweep_registries();
+@@ -4458,6 +4486,7 @@ static void porf_gc_mark_cons_roots(void) {
+ 
+ // array entries take per-slot cards (porf_arr_set), object entries their owner's
+ static void porf_gc_scan_card_object(u32 base, u32 from, u32 to) {
++  if (porf_gc_bg_dead(base)) return;
+   const u8 kind = porf_gc_kinds[porf_gc_gran(base)];
+   if (kind == PORF_GC_KIND_ARRAY_ENTRIES) {
+     const u32 bs = porf_gc_block_size((i32)base);
+@@ -4540,12 +4569,15 @@ static void porf_gc_sweep_page_small(u32 pg, int minor, u64* young_bytes, u64* l
+   const u32 cls = m->cls;
+   const u32 npg = porf_gc_cls_pages[m->cidx];
+   u64* blk = porf_gc_meta + ((size_t)pg << 5);
++  const int born = porf_gc_bg_unswept(pg);
+   u32 live = 0;
+   for (u32 w = 0; w < npg * 8u; w++) {
+     u64* grp = blk + ((size_t)w << 2);
+     const u64 mk = grp[1], y = grp[2];
+     const u64 a = grp[0] & ~(minor ? y & ~mk : ~mk);
+     *young_bytes += (u64)__builtin_popcountll(y & mk) * cls;
++    if (minor && born) grp[3] |= y & mk;
++      else if (!minor) grp[3] = 0;
+     grp[0] = a;
+     grp[1] = 0;
+     grp[2] = 0;
+@@ -4572,6 +4604,8 @@ static void porf_gc_sweep_span(u32 pg, int minor, u64* young_bytes, u64* live_by
+   const int marked = porf_gc_bit(PORF_GC_B_MARK, g) != 0u;
+   if (minor && !young) { *live_bytes += (u64)npg * PORF_GC_SPAGE; return; }
+   porf_gc_bit_clear(PORF_GC_B_YOUNG, g);
++  if (!minor) porf_gc_bit_clear(PORF_GC_B_BORN, g);
++    else if (marked && porf_gc_bg_unswept(pg)) porf_gc_bit_set(PORF_GC_B_BORN, g);
+   if (!marked) {
+     porf_gc_bit_clear(PORF_GC_B_ALLOC, g);
+     m->flags = 0;
+@@ -4684,7 +4718,7 @@ static u64 porf_gc_settled_live(void) {
+ // while most allocations survive the budget is twice live, within the heap headroom
+ static i64 porf_gc_budget(void) {
+   i64 budget = (i64)porf_gc_nursery_bytes;
+-  if (porf_gc_survival > 50) {
++  if (porf_gc_survival > 50 && !porf_gc_in_background()) {
+     i64 grown = (i64)porf_gc_last_live_bytes * 2;
+     if (grown > 134217728ll) grown = 134217728ll;
+     if (grown > budget) budget = grown;
+@@ -4701,14 +4735,16 @@ static void porf_gc_cycle(i64 allocated) {
+   porf_gc_busy = 1;
+   // a small heap's nursery stays near eight times what is live: fewer gcs past that only cost memory
+   const u64 near_live = porf_gc_last_live_bytes * 8u < 1048576ull ? 1048576ull : porf_gc_last_live_bytes * 8u;
+-  const u32 cap = porf_gc_last_live_bytes >= 8388608ull ? 33554432u : near_live < 8388608ull ? (u32)near_live : 8388608u;
++  const u32 cap = porf_gc_in_background() ? PORF_GC_BG_NURSERY : porf_gc_last_live_bytes >= 8388608ull ? 33554432u : near_live < 8388608ull ? (u32)near_live : 8388608u;
+   if (ms < 50 && porf_gc_nursery_bytes * 2u <= cap) porf_gc_nursery_bytes <<= 1;
+     else if ((ms > 1000 || porf_gc_nursery_bytes > cap) && porf_gc_nursery_bytes > 1048576u) porf_gc_nursery_bytes >>= 1;
+   // only full gcs while the heap is small or most allocations survive
+-  const int full = porf_gc_last_live_bytes < 8388608ull || porf_gc_survival > 50;
++  const int background = porf_gc_in_background();
++  const int full = porf_gc_last_live_bytes < 8388608ull || (porf_gc_survival > 50 && !background);
+   porf_gc_collect(!full);
+   porf_gc_survival = (i64)porf_gc_young_survived * 100 / (allocated > 0 ? allocated : 1);
+-  if (!full && porf_gc_full_due(0)) porf_gc_collect(0);
++  if (porf_gc_bg_state != PORF_GC_BG_IDLE) porf_gc_bg_step(1);
++    else if (!full && porf_gc_full_due(0) && !(background && porf_gc_bg_start())) porf_gc_collect(0);
+ }
+ 
+ // bytes in blocks (dead ones too) and in the pages holding them
+@@ -4730,15 +4766,33 @@ ${st}void porf_gc_usage(f64* used, f64* total) {
+ 
+ // ms until a second without collections makes an idle one due, -1 when there is nothing to collect
+ ${st}i64 porf_gc_idle_due(void) {
++  if (porf_gc_bg_state != PORF_GC_BG_IDLE) {
++    const i64 n = porf_gc_bg_next_ms - porf_gc_now_ms();
++    return n > 0 ? n : 0;
++  }
+   if (!porf_gc_busy) return -1;
+   const i64 left = 1000 - (porf_gc_now_ms() - porf_gc_last_cycle_ms);
+   return left > 0 ? left : 0;
+ }
+ // the loop found nothing to do for a while after allocating: collect everything and give the free pages back
+ ${st}void porf_gc_idle(void) {
++  if (porf_gc_bg_state != PORF_GC_BG_IDLE) {
++    if (porf_gc_bg_step(0) && porf_gc_bg_idle) {
++      porf_gc_bg_idle = 0;
++      porf_gc_discard_free_runs(1u);
++    }
++    return;
++  }
+   if (!porf_gc_busy) return;
+   porf_gc_busy = 0;
+   porf_gc_nursery_bytes = 1048576u;
++  if (porf_gc_in_background()) {
++    porf_gc_collect(1);
++    if (porf_gc_bg_start()) {
++      porf_gc_bg_idle = 1;
++      return;
++    }
++  }
+   porf_gc_collect(0);
+   porf_gc_discard_free_runs(1u);
+ }
+@@ -4748,10 +4802,7 @@ static void porf_gc_clear_marks(u32 lo, u32 hi) {
+     porf_gc_meta[(((w >> 3) << 5) | ((w & 7u) << 2)) + PORF_GC_B_MARK] = 0;
+ }
+ 
+-${st}void porf_gc_collect(int minor) {
+-  if (porf_heap_base == 0) return;
+-  memset(porf_str_builder_caps, 0, sizeof(porf_str_builder_caps));
+-  for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
++static void porf_gc_mark_all(int minor) {
+   porf_gc_minor_mode = minor;
+   porf_gc_prefetching = porf_heap_top - porf_heap_base > 33554432u;
+   if (!minor) {
+@@ -4780,6 +4831,14 @@ ${st}void porf_gc_collect(int minor) {
+   if (minor) porf_gc_scan_cards();
+   porf_gc_mark_global_raw_roots();
+   porf_gc_drain_mark_queue();
++}
++
++${st}void porf_gc_collect(int minor) {
++  if (porf_heap_base == 0) return;
++  if (!minor) porf_gc_bg_cancel();
++  memset(porf_str_builder_caps, 0, sizeof(porf_str_builder_caps));
++  for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
++  porf_gc_mark_all(minor);
+   porf_gc_process_weakmaps();
+   porf_gc_drain_mark_queue();
+ 
+@@ -4832,6 +4891,202 @@ ${st}void porf_gc_collect(int minor) {
+   porf_gc_window_bytes = 0;
+   porf_gc_minor_mode = 0;
+ }
++
++#if PORF_GC_BACKGROUND
++static pid_t porf_gc_bg_pid;
++static size_t porf_gc_bg_bytes;
++static u64 porf_gc_bg_live;
++// Shared with child: header at 0, weak lists at 4096, mark bits at 4096 + PORF_GC_BG_LISTS.
++struct porf_gc_bg_shared { u32 done, counts[3]; };
++static struct porf_gc_bg_shared* porf_gc_bg_shared;
++static struct porf_gc_list porf_gc_bg_kept;
++enum { PORF_GC_BG_HEAD = 4096u, PORF_GC_BG_LISTS = 1u << 22 };
++#define PORF_GC_BG_LIST(i) ((i) == 0 ? &porf_gc_weakmaps : (i) == 1 ? &porf_gc_weakrefs : &porf_gc_registries)
++static void porf_gc_bg_keep(jsbits target) {
++  const jsval v = porf_unpack(target);
++  const i32 body = porf_gc_value_body(v.val, v.type);
++  if (porf_gc_type_can_reference(v.type) && (u32)body >= porf_heap_base) porf_gc_push(&porf_gc_bg_kept, (u32)body);
++}
++static void porf_gc_bg_release(void) {
++  if (porf_gc_bg_shared) munmap(porf_gc_bg_shared, porf_gc_bg_bytes);
++  porf_gc_bg_shared = NULL;
++  porf_gc_bg_marks = NULL;
++  porf_gc_bg_kept.len = 0;
++  porf_gc_bg_state = PORF_GC_BG_IDLE;
++}
++static int porf_gc_bg_reaped(int options) {
++  if (!porf_gc_bg_pid) return 1;
++  pid_t got;
++  while ((got = waitpid(porf_gc_bg_pid, NULL, options)) < 0 && errno == EINTR) {}
++  if (got == 0) return 0;
++  porf_gc_bg_pid = 0;
++  return 1;
++}
++// the stop-the-world collection that follows resets every bit
++static void porf_gc_bg_cancel(void) {
++  if (porf_gc_bg_state == PORF_GC_BG_IDLE) return;
++  if (porf_gc_bg_pid) {
++    kill(porf_gc_bg_pid, SIGKILL);
++    (void)porf_gc_bg_reaped(0);
++  }
++  porf_gc_bg_release();
++}
++static void porf_gc_bg_child(void) {
++  porf_gc_mark_all(0);
++  while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
++  size_t weak = 0;
++  for (u32 l = 0; l < 3u; l++) weak += (size_t)PORF_GC_BG_LIST(l)->len;
++  if (weak * sizeof(u32) > PORF_GC_BG_LISTS) _exit(1);
++  u32* out = (u32*)((u8*)porf_gc_bg_shared + PORF_GC_BG_HEAD);
++  for (u32 l = 0; l < 3u; l++) {
++    struct porf_gc_list* ls = PORF_GC_BG_LIST(l);
++    if (ls->len > 0) memcpy(out, ls->items, (size_t)ls->len * sizeof(u32));
++    out += ls->len;
++    porf_gc_bg_shared->counts[l] = (u32)ls->len;
++  }
++  const u32 top = porf_heap_top >> 10;
++  for (u32 w = porf_heap_base >> 10; w < top; w++) porf_gc_bg_marks[w] = porf_gc_meta[(((size_t)w >> 3) << 5) + ((w & 7u) << 2) + PORF_GC_B_MARK];
++  __atomic_store_n(&porf_gc_bg_shared->done, 1u, __ATOMIC_RELEASE);
++  _exit(0);
++}
++// starts right after a minor collection, when every block is old. 0 when it cannot run.
++static int porf_gc_bg_start(void) {
++  if (porf_gc_bg_state != PORF_GC_BG_IDLE || !porf_gc_bg_reaped(WNOHANG)) return 1;
++  porf_gc_bg_bytes = PORF_GC_BG_HEAD + PORF_GC_BG_LISTS + ((((size_t)porf_heap_top >> 7) + 8191u) & ~(size_t)4095u);
++  void* shared = mmap(NULL, porf_gc_bg_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++  if (shared == MAP_FAILED) return 0;
++  porf_gc_bg_shared = (struct porf_gc_bg_shared*)shared;
++  porf_gc_bg_marks = (u64*)((u8*)shared + PORF_GC_BG_HEAD + PORF_GC_BG_LISTS);
++  // mask signals so the child never runs the program's handlers
++  sigset_t all, before;
++  sigfillset(&all);
++  pthread_sigmask(SIG_SETMASK, &all, &before);
++  const pid_t parent = getpid(), pid = fork();
++  if (pid == 0) {
++    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
++    if (getppid() != parent) _exit(1);
++    porf_gc_bg_child();
++  }
++  pthread_sigmask(SIG_SETMASK, &before, NULL);
++  if (pid < 0) {
++    porf_gc_bg_release();
++    return 0;
++  }
++  porf_gc_bg_pid = pid;
++  porf_gc_bg_state = PORF_GC_BG_MARKING;
++  porf_gc_bg_cursor = porf_heap_base >> PORF_GC_SPAGE_SHIFT;
++  porf_gc_bg_end = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
++  porf_gc_bg_live = 0;
++  porf_gc_bg_next_ms = porf_gc_now_ms() + 5;
++  porf_gc_claimed_since_full = porf_gc_promoted_since_full = 0;
++  return 1;
++}
++// takes the child's result over, 0 when it cannot be used. No block may be young,
++// and weak entries go before the first dead block is freed.
++static int porf_gc_bg_adopt(void) {
++  porf_gc_bg_state = PORF_GC_BG_SWEEPING;
++  for (i32 i = 0; i < porf_gc_bg_kept.len; i++) if (porf_gc_bg_dead(porf_gc_bg_kept.items[i])) return 0;
++  const u32* items = (const u32*)((const u8*)porf_gc_bg_shared + PORF_GC_BG_HEAD);
++  for (u32 l = 0; l < 3u; l++) {
++    struct porf_gc_list* ls = PORF_GC_BG_LIST(l);
++    ls->len = 0;
++    for (u32 i = 0; i < porf_gc_bg_shared->counts[l]; i++) porf_gc_push(ls, *items++);
++  }
++  porf_gc_bg_weak = 1;
++  porf_gc_process_weakmaps();
++  porf_gc_bg_weak = 0;
++  return 1;
++}
++static void porf_gc_bg_sweep_page(u32 pg) {
++  struct porf_gc_page* m = &porf_gc_pages[pg];
++  const u8 k = porf_gc_page_kind[pg];
++  if (k == PORF_GC_PK_SPAN) {
++    const u32 body = pg << PORF_GC_SPAGE_SHIFT, g = porf_gc_gran(body), npg = m->aux;
++    const int dead = porf_gc_bg_dead(body);
++    porf_gc_bit_clear(PORF_GC_B_BORN, g);
++    if (!dead) porf_gc_bg_live += (u64)npg * PORF_GC_SPAGE;
++    else {
++      porf_gc_bit_clear(PORF_GC_B_ALLOC, g);
++      m->flags = 0;
++      porf_gc_release_run(pg, npg);
++    }
++    return;
++  }
++  if (k != PORF_GC_PK_SMALL || (m->flags & PORF_GC_PF_TAIL)) return;
++  const u32 npg = porf_gc_cls_pages[m->cidx];
++  u64* blk = porf_gc_meta + ((size_t)pg << 5);
++  const u64* marks = porf_gc_bg_marks + ((size_t)pg << 3);
++  u32 live = 0;
++  u64 freed = 0;
++  for (u32 w = 0; w < npg * 8u; w++) {
++    u64* grp = blk + ((size_t)w << 2);
++    const u64 keep = grp[PORF_GC_B_ALLOC] & (marks[w] | grp[PORF_GC_B_YOUNG] | grp[PORF_GC_B_BORN]);
++    freed |= grp[PORF_GC_B_ALLOC] & ~keep;
++    live += (u32)__builtin_popcountll(keep);
++    if (grp[PORF_GC_B_ALLOC] != keep) grp[PORF_GC_B_ALLOC] = keep;
++    if (grp[PORF_GC_B_BORN]) grp[PORF_GC_B_BORN] = 0;
++  }
++  porf_gc_bg_live += (u64)live * m->cls;
++  if (!freed) return;
++  // a touched page may still hold an active allocation window
++  if (!live && !(m->flags & PORF_GC_PF_TOUCHED)) {
++    if (m->flags & PORF_GC_PF_PARTIAL) porf_gc_partial_remove(pg);
++    m->flags = m->cursor = 0;
++    porf_gc_release_run(pg, npg);
++  } else {
++    m->cursor = 0;
++    porf_gc_partial_push(pg);
++  }
++}
++static i64 porf_gc_now_us(void) {
++  struct timespec now;
++  clock_gettime(CLOCK_MONOTONIC, &now);
++  return (i64)now.tv_sec * 1000000 + now.tv_nsec / 1000;
++}
++static int porf_gc_bg_step(int no_young) {
++  if (porf_gc_bg_state == PORF_GC_BG_IDLE) return 1;
++  if (porf_gc_bg_state == PORF_GC_BG_MARKING) {
++    porf_gc_bg_next_ms = porf_gc_now_ms() + 5;
++    if (!__atomic_load_n(&porf_gc_bg_shared->done, __ATOMIC_ACQUIRE)) {
++      if (!porf_gc_bg_reaped(WNOHANG)) return 0;
++      if (!__atomic_load_n(&porf_gc_bg_shared->done, __ATOMIC_ACQUIRE)) {
++        porf_gc_collect(0);
++        return 1;
++      }
++    }
++    if (!no_young) porf_gc_collect(1);
++    porf_gc_bg_next_ms = porf_gc_now_ms() + 1;
++    if (porf_gc_bg_adopt()) return 0;
++    // leftover BORN bits only keep their blocks through the next collection
++    porf_gc_bg_release();
++    return 1;
++  }
++  const i64 until = porf_gc_now_us() + PORF_GC_BG_SLICE_US;
++  while (porf_gc_bg_cursor < porf_gc_bg_end) {
++    // the page counts as unswept until its blocks are dealt with
++    for (u32 i = 0; i < 64u && porf_gc_bg_cursor < porf_gc_bg_end; i++) {
++      porf_gc_bg_sweep_page(porf_gc_bg_cursor);
++      porf_gc_bg_cursor++;
++    }
++    if (porf_gc_now_us() >= until) {
++      porf_gc_bg_next_ms = porf_gc_now_ms() + 1;
++      return 0;
++    }
++  }
++  porf_gc_last_live_bytes = porf_gc_live_bytes = porf_gc_bg_live;
++  porf_gc_record_live(porf_gc_bg_live);
++  porf_gc_bg_release();
++  porf_gc_run_cache_drain();
++  porf_gc_retreat_heap_top();
++  porf_gc_maybe_trim_memory();
++  return 1;
++}
++#else
++static void porf_gc_bg_keep(jsbits t) { (void)t; }
++static void porf_gc_bg_cancel(void) {}
++static int porf_gc_bg_start(void) { return 0; }
++static int porf_gc_bg_step(int n) { (void)n; return 1; }
++#endif
+ `;
+ };
+ 
+@@ -4850,6 +5105,10 @@ const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc
+ 
+ #include <signal.h>
+ #include <unistd.h>
++#ifdef __linux__
++#include <errno.h>
++#include <sys/prctl.h>
++#endif
+ #include <dirent.h>
+ #include <sys/stat.h>
+ #ifdef _WIN32

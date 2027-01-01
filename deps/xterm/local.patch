@@ -1,0 +1,204 @@
+diff --git a/addons/addon-serialize/src/SerializeAddon.ts b/addons/addon-serialize/src/SerializeAddon.ts
+index 2502f0f..f43e740 100644
+--- a/addons/addon-serialize/src/SerializeAddon.ts
++++ b/addons/addon-serialize/src/SerializeAddon.ts
+@@ -7,7 +7,9 @@
+ 
+ import type { IBuffer, IBufferCell, IBufferRange, ITerminalAddon, Terminal } from '../../../typings/xterm';
+ import type { IHTMLSerializeOptions, SerializeAddon as ISerializeApi, ISerializeOptions, ISerializeRange } from '../typings/addon-serialize';
+-import { IAttributeData, IColor } from '../../../src/common/Types';
++import { IColor } from '../../../src/common/Types';
++// native: where the headless commit has it.
++import { IAttributeData } from '../../../src/common/buffer/Types';
+ import { DEFAULT_ANSI_COLORS } from '../../../src/browser/Types';
+ 
+ function constrain(value: number, low: number, high: number): number {
+@@ -98,7 +100,8 @@ class StringSerializeHandler extends BaseSerializeHandler {
+   private _rowIndex: number = 0;
+   private _allRows: string[] = new Array<string>();
+   private _allRowSeparators: string[] = new Array<string>();
+-  private _currentRow: string = '';
++  private _currentRowParts: string[] = [];
++  private _sgrSeq: number[] = [];
+   private _nullCellCount: number = 0;
+ 
+   // we can see a full colored cell and a null cell that only have background the same style
+@@ -143,7 +146,7 @@ class StringSerializeHandler extends BaseSerializeHandler {
+     // will missing
+     if (this._nullCellCount > 0 && !equalBg(this._cursorStyle, this._backgroundCell)) {
+       // use clear right to set background.
+-      this._currentRow += `\u001b[${this._nullCellCount}X`;
++      this._currentRowParts.push(`\u001b[${this._nullCellCount}X`);
+     }
+ 
+     let rowSeparator = '';
+@@ -235,14 +238,20 @@ class StringSerializeHandler extends BaseSerializeHandler {
+       }
+     }
+ 
+-    this._allRows[this._rowIndex] = this._currentRow;
++    this._allRows[this._rowIndex] = this._currentRowParts.join('');
+     this._allRowSeparators[this._rowIndex++] = rowSeparator;
+-    this._currentRow = '';
++    this._currentRowParts.length = 0;
+     this._nullCellCount = 0;
+   }
+ 
+   private _diffStyle(cell: IBufferCell | IAttributeData, oldCell: IBufferCell): number[] {
+-    const sgrSeq: number[] = [];
++    const sgrSeq = this._sgrSeq;
++    sgrSeq.length = 0;
++    const cellAny = cell as any;
++    const oldAny = oldCell as any;
++    if (typeof cellAny.fg === 'number' && cellAny.fg === oldAny.fg && cellAny.bg === oldAny.bg) {
++      return sgrSeq;
++    }
+     const fgChanged = !equalFg(cell, oldCell);
+     const bgChanged = !equalBg(cell, oldCell);
+     const flagsChanged = !equalFlags(cell, oldCell);
+@@ -297,7 +306,8 @@ class StringSerializeHandler extends BaseSerializeHandler {
+     }
+ 
+     // this cell don't have content
+-    const isEmptyCell = cell.getChars() === '';
++    const chars = cell.getChars();
++    const isEmptyCell = chars === '';
+ 
+     const sgrSeq = this._diffStyle(cell, this._cursorStyle);
+ 
+@@ -313,17 +323,17 @@ class StringSerializeHandler extends BaseSerializeHandler {
+       if (this._nullCellCount > 0) {
+         // use clear right to set background.
+         if (!equalBg(this._cursorStyle, this._backgroundCell)) {
+-          this._currentRow += `\u001b[${this._nullCellCount}X`;
++          this._currentRowParts.push(`\u001b[${this._nullCellCount}X`);
+         }
+         // use move right to move cursor.
+-        this._currentRow += `\u001b[${this._nullCellCount}C`;
++        this._currentRowParts.push(`\u001b[${this._nullCellCount}C`);
+         this._nullCellCount = 0;
+       }
+ 
+       this._lastContentCursorRow = this._lastCursorRow = row;
+       this._lastContentCursorCol = this._lastCursorCol = col;
+ 
+-      this._currentRow += `\u001b[${sgrSeq.join(';')}m`;
++      this._currentRowParts.push(`\u001b[${sgrSeq.join(';')}m`);
+ 
+       // update the last cursor style
+       const line = this._buffer.getLine(row);
+@@ -345,15 +355,14 @@ class StringSerializeHandler extends BaseSerializeHandler {
+         // because style change is handled by previous stage
+         // use move right when background is empty, use clear right when there is background.
+         if (equalBg(this._cursorStyle, this._backgroundCell)) {
+-          this._currentRow += `\u001b[${this._nullCellCount}C`;
++          this._currentRowParts.push(`\u001b[${this._nullCellCount}C`);
+         } else {
+-          this._currentRow += `\u001b[${this._nullCellCount}X`;
+-          this._currentRow += `\u001b[${this._nullCellCount}C`;
++          this._currentRowParts.push(`\u001b[${this._nullCellCount}X`, `\u001b[${this._nullCellCount}C`);
+         }
+         this._nullCellCount = 0;
+       }
+ 
+-      this._currentRow += cell.getChars();
++      this._currentRowParts.push(chars);
+ 
+       // update cursor
+       this._lastContentCursorRow = this._lastCursorRow = row;
+@@ -372,12 +381,13 @@ class StringSerializeHandler extends BaseSerializeHandler {
+       this._lastCursorRow = this._lastContentCursorRow;
+     }
+ 
+-    let content = '';
++    const parts: string[] = [];
+ 
+     for (let i = 0; i < rowEnd; i++) {
+-      content += this._allRows[i];
++      parts.push(this._allRows[i]);
+       if (i + 1 < rowEnd) {
+-        content += this._allRowSeparators[i];
++        const sep = this._allRowSeparators[i];
++        if (sep.length > 0) parts.push(sep);
+       }
+     }
+ 
+@@ -390,16 +400,16 @@ class StringSerializeHandler extends BaseSerializeHandler {
+ 
+       const moveRight = (offset: number): void => {
+         if (offset > 0) {
+-          content += `\u001b[${offset}C`;
++          parts.push(`\u001b[${offset}C`);
+         } else if (offset < 0) {
+-          content += `\u001b[${-offset}D`;
++          parts.push(`\u001b[${-offset}D`);
+         }
+       };
+       const moveDown = (offset: number): void => {
+         if (offset > 0) {
+-          content += `\u001b[${offset}B`;
++          parts.push(`\u001b[${offset}B`);
+         } else if (offset < 0) {
+-          content += `\u001b[${-offset}A`;
++          parts.push(`\u001b[${-offset}A`);
+         }
+       };
+ 
+@@ -415,10 +425,10 @@ class StringSerializeHandler extends BaseSerializeHandler {
+     const curAttrData: IAttributeData = (this._terminal as any)._core._inputHandler._curAttrData;
+     const sgrSeq = this._diffStyle(curAttrData, this._cursorStyle);
+     if (sgrSeq.length > 0) {
+-      content += `\u001b[${sgrSeq.join(';')}m`;
++      parts.push(`\u001b[${sgrSeq.join(';')}m`);
+     }
+ 
+-    return content;
++    return parts.join('');
+   }
+ }
+ 
+diff --git a/src/common/Platform.ts b/src/common/Platform.ts
+index a034ca6..94efd11 100644
+--- a/src/common/Platform.ts
++++ b/src/common/Platform.ts
+@@ -17,7 +17,8 @@ declare const process: unknown;
+ // navigator.userAgent is also checked here because bundling with the process module can cause
+ // issues otherwise. Note that navigator exists in Node.js 21+ but the userAgent is
+ // "Node.js/<version>".
+-export const isNode = (typeof process !== 'undefined' && 'title' in (process as any) && (typeof navigator === 'undefined' || navigator.userAgent.startsWith('Node.js/'))) ? true : false;
++// native: Porffor is no browser either, but its userAgent starts with "Porffor/".
++export const isNode = true;
+ const userAgent = (isNode) ? 'node' : navigator.userAgent;
+ const platform = (isNode) ? 'node' : navigator.platform;
+ 
+diff --git a/src/common/input/TextDecoder.ts b/src/common/input/TextDecoder.ts
+index 7e04956..0dc7edb 100644
+--- a/src/common/input/TextDecoder.ts
++++ b/src/common/input/TextDecoder.ts
+@@ -24,7 +24,9 @@ export function stringFromCodePoint(codePoint: number): string {
+  * in a loop (which is a lot faster).
+  */
+ export function utf32ToString(data: Uint32Array, start: number = 0, end: number = data.length): string {
+-  let result = '';
++  const len = end - start;
++  if (len <= 0) return '';
++  const parts: string[] = [];
+   for (let i = start; i < end; ++i) {
+     let codepoint = data[i];
+     if (codepoint > 0xFFFF) {
+@@ -34,12 +36,12 @@ export function utf32ToString(data: Uint32Array, start: number = 0, end: number
+       //  - add high 10 bits to 0xD800  --> first surrogate
+       //  - add low 10 bits to 0xDC00   --> second surrogate
+       codepoint -= 0x10000;
+-      result += String.fromCharCode((codepoint >> 10) + 0xD800) + String.fromCharCode((codepoint % 0x400) + 0xDC00);
++      parts.push(String.fromCharCode((codepoint >> 10) + 0xD800), String.fromCharCode((codepoint % 0x400) + 0xDC00));
+     } else {
+-      result += String.fromCharCode(codepoint);
++      parts.push(String.fromCharCode(codepoint));
+     }
+   }
+-  return result;
++  return parts.join('');
+ }
+ 
+ /**

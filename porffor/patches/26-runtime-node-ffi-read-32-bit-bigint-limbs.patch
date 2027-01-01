@@ -1,0 +1,30 @@
+diff --git a/runtime/node/ffi.js b/runtime/node/ffi.js
+index 469e615..8730ce7 100644
+--- a/runtime/node/ffi.js
++++ b/runtime/node/ffi.js
+@@ -31,21 +31,14 @@ typedef u64 (*porf_ffi_xfn)(u64, u64, u64, u64, u64, u64, u64, u64);
+ // low 64 bits of a bigint
+ static u64 porf_ffi_u64(f64 v) {
+   if (v < 2251799813685248.0) return (u64)(i64)v;
+-  const u8 *b = MEM + (u32)(v - 2251799813685248.0);
+-  const u32 n = *(u16*)(b + 2);
+-  u64 out = *(u32*)(b + n * 4);
+-  if (n > 1) out |= (u64)*(u32*)(b + n * 4 - 4) << 32;
+-  return b[0] ? -out : out;
++  const u32 *limbs = (u32*)(MEM + (u32)(v - 2251799813685248.0));
++  const u64 out = limbs[1] > 1 ? (u64)limbs[3] << 32 | limbs[2] : limbs[2];
++  return limbs[0] ? -out : out;
+ }
+ 
+ static jsval porf_ffi_bigint(u64 mag, int neg) {
+   if (mag < 2251799813685248ull) return (jsval){ neg ? -(f64)mag : (f64)mag, 4 };
+-  const u32 p = porf_alloc(12, 4);
+-  *(u8*)(MEM + p) = neg;
+-  *(u16*)(MEM + p + 2) = 2;
+-  *(u32*)(MEM + p + 4) = mag >> 32;
+-  *(u32*)(MEM + p + 8) = (u32)mag;
+-  return (jsval){ (f64)p + 2251799813685248.0, 4 };
++  return (jsval){ (f64)porf_bigint_alloc64(neg, mag) + 2251799813685248.0, 4 };
+ }
+ 
+ // raw native bits of a type as a js value

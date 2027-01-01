@@ -1,0 +1,39 @@
+diff --git a/runtime/node/ffi.js b/runtime/node/ffi.js
+index b136b9f..c30082b 100644
+--- a/runtime/node/ffi.js
++++ b/runtime/node/ffi.js
+@@ -18,6 +18,34 @@ static const char *porf_ffi_dlerror(void) {
+ #define dlsym(h, n) ((void*)GetProcAddress((HMODULE)(h), (n)))
+ #define dlclose(h) FreeLibrary((HMODULE)(h))
+ #define dlerror() porf_ffi_dlerror()
++#elif defined(PORF_FFI_LINKED)
++// static programs list linked FFI functions here, grouped by library and ended by a NULL row
++typedef struct { const char *library, *name; void *fn; } porf_ffi_linked_fn;
++extern const porf_ffi_linked_fn porf_ffi_linked[];
++static const char *porf_ffi_linked_err = "";
++#define RTLD_LAZY 0
++static inline void *porf_ffi_dlopen(const char *p, int f) {
++  (void)f;
++  const char *s = p ? strrchr(p, '/') : NULL;
++  const char *lib = s ? s + 1 : p;
++  for (const porf_ffi_linked_fn *x = porf_ffi_linked; lib && x->library; x++) {
++    if (!strcmp(x->library, lib)) return (void*)x;
++  }
++  porf_ffi_linked_err = "this static program was built without the library";
++  return NULL;
++}
++static inline void *porf_ffi_dlsym(void *h, const char *n) {
++  const porf_ffi_linked_fn *first = (const porf_ffi_linked_fn*)h;
++  for (const porf_ffi_linked_fn *x = first; x->library && !strcmp(x->library, first->library); x++) {
++    if (!strcmp(x->name, n)) return x->fn;
++  }
++  porf_ffi_linked_err = "this static program was built without the function";
++  return NULL;
++}
++#define dlopen porf_ffi_dlopen
++#define dlsym porf_ffi_dlsym
++#define dlclose(h) ((void)(h), 0)
++#define dlerror() porf_ffi_linked_err
+ #else
+ #include <dlfcn.h>
+ #endif

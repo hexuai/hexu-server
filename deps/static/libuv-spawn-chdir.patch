@@ -1,0 +1,20 @@
+--- a/src/unix/process.c
++++ b/src/unix/process.c
+@@ -514,11 +514,17 @@
+ 
+   /* Try to locate all new functions at runtime.
+    * Expected on macOS, glibc, and musl. */
++#if defined(__linux__) && !defined(__GLIBC__)
++  /* A static program has no symbols to look up, and without this function every child process
++   * with a working directory starts with fork(), which copies the page tables of the parent. */
++  posix_spawn_fncs.file_actions.addchdir = posix_spawn_file_actions_addchdir_np;
++#else
+   posix_spawn_fncs.file_actions.addchdir =
+     dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addchdir");
+   if (posix_spawn_fncs.file_actions.addchdir == NULL)
+     posix_spawn_fncs.file_actions.addchdir =
+       dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addchdir_np");
++#endif
+ 
+ #ifdef __APPLE__
+   /* Init feature detection for POSIX_SPAWN_SETSID flag. */

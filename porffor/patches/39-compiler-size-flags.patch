@@ -1,0 +1,55 @@
+diff --git a/compiler/index.js b/compiler/index.js
+index e6b0df1..0000000 100644
+--- a/compiler/index.js
++++ b/compiler/index.js
+@@ -312,7 +312,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+       const linkStripArgs = toDarwin ?
+         [ '-Wl,-stack_size,0x4000000', ...(Prefs.d ? [] : [ '-Wl,-dead_strip', '-Wl,-dead_strip_dylibs', '-Wl,-x', '-Wl,-exported_symbol,_main', '-Wl,-no_compact_unwind' ]) ] :
+         [ '-Wl,--gc-sections', ...(process.platform === 'win32' ? [ '-Wl,--stack,67108864' ] : []) ];
+-      const darwinReleaseCompileArgs = toDarwin && !Prefs.d ? [ '-fvisibility=hidden' ] : [];
++      const releaseCompileArgs = !Prefs.d && !isTinyCC && process.platform !== 'win32' ? [ '-fvisibility=hidden' ] : [];
+       const libs = linkFlags(linkLibs);
+       // headers-only uses too: unused helpers kept at -O0 still reference it, and the archive links only what is used
+       const adaLib = usesAda ? ada.adaBuild(cxx.join(' '), cxxVersion) : null;
+@@ -328,7 +328,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+         ...(isClang ? [ '-mllvm', '-inlinehint-threshold=225' ] : [ '-w' ]),
+         // js arithmetic rounds every op, no fused multiply-add
+         '-ffp-contract=off',
+-        ...darwinReleaseCompileArgs,
++        ...releaseCompileArgs,
+         ...compilerArgs,
+         // linux has no continuous mode without it, and only compiles take it
+         ...(Prefs.pgoGen && process.platform !== 'darwin' ? [ '-mllvm', '-runtime-counter-relocation' ] : []),
+@@ -337,8 +337,12 @@ export default (code, module = Prefs.module, opts = {}) => {
+ 
+       // only changed units recompile, all when porf.h, flags, compiler or profile change
+       const compileUnits = (files, cc, cxx, first = []) => {
+-        // polyfill units (Temporal, its tz data, Intl) are rarely hot: size over speed
+-        const job = 'case "$0" in *.cpp) exec ' + cxx + ' "$0" -o "${0%.cpp}.o";; */porf_temporal.c|*/porf_temporal.*.c|*/porf_tz.c|*/porf_tz.*.c|*/porf_intl.c|*/porf_intl.*.c) exec ' + cc + ' -Oz "$0" -o "${0%.c}.o";; *) exec ' + cc + ' "$0" -o "${0%.c}.o";; esac';
++        // polyfill, thunk trampoline, and cold provider/protocol/third-party units: size over speed; keep hot zod v4 core/classic and core server at base -O
++        const hotKeep = '*node_modules_zod_v4_core*|*node_modules_zod_v4_classic*';
++        const coldOz = String(Prefs.O ?? 3) === '0'
++          ? '*/porf_temporal.c|*/porf_temporal.*.c|*/porf_tz.c|*/porf_tz.*.c|*/porf_intl.c|*/porf_intl.*.c'
++          : '*/porf_temporal.c|*/porf_temporal.*.c|*/porf_tz.c|*/porf_tz.*.c|*/porf_intl.c|*/porf_intl.*.c|*/porf_thunks.*.c|*ws-outbound*|*messages.ts*|*packages_protocol*|*packages_highlight_dist_*|*acp-internal*|*xterm_upstream*|*agent_providers_*|*plugins_*|*node_modules_*';
++        const job = 'case "$0" in *.cpp) exec ' + cxx + ' "$0" -o "${0%.cpp}.o";; ' + hotKeep + ') exec ' + cc + ' "$0" -o "${0%.c}.o";; ' + coldOz + ') exec ' + cc + ' -Oz "$0" -o "${0%.c}.o";; *) exec ' + cc + ' "$0" -o "${0%.c}.o";; esac';
+         const xargs = 'xargs -0 -r -P ' + (Prefs.j ?? '$(getconf _NPROCESSORS_ONLN)') + ' -n 1 sh -c ';
+         const changed = [], added = new Set(), queued = new Set();
+         let queue = null;
+@@ -503,8 +507,15 @@ export default (code, module = Prefs.module, opts = {}) => {
+ 
+       if (Prefs.s) args.push('-s');
+       // bfd takes seconds on big apps, lld cannot read gcc's lto objects
+-      if (Prefs.lld !== false && (isClang || !Prefs.flto) && process.platform === 'linux' && !Prefs.musl && !isTinyCC && !args.some(x => x.startsWith('-fuse-ld')) &&
+-        spawnSync(linker[0], [ '-fuse-ld=lld', '-Wl,--version', '-o', '/dev/null' ], { stdio: 'ignore' }).status === 0) args.push('-fuse-ld=lld');
++      const canLld = Prefs.lld !== false && (isClang || !Prefs.flto) && process.platform === 'linux' && !Prefs.musl && !isTinyCC && !args.some(x => x.startsWith('-fuse-ld')) &&
++        spawnSync(linker[0], [ ...linker.slice(1), '-fuse-ld=lld', '-Wl,--version', '-o', '/dev/null' ], { stdio: 'ignore' }).status === 0;
++      if (canLld) {
++        args.push('-fuse-ld=lld');
++        if (!Prefs.d && !process.env.ZIG_TARGET &&
++          spawnSync(linker[0], [ ...linker.slice(1), '-fuse-ld=lld', '-Wl,--icf=safe', '-Wl,--version', '-o', '/dev/null' ], { stdio: 'ignore' }).status === 0) {
++          args.push('-Wl,--icf=safe');
++        }
++      }
+ 
+       if (logProgress) progressStart(`${objects ? 'linking' : 'compiling C to'} native (using ${linker[0]})...`);
+       const t5 = performance.now();

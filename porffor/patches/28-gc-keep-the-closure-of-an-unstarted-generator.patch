@@ -1,0 +1,13 @@
+diff --git a/compiler/render.js b/compiler/render.js
+index ceb0f4e..9abcce0 100644
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -6748,6 +6748,8 @@ static inline jsval porf_coro_received(porf_coro_call* c, i32 delegate) {
+ 
+ #if PORF_GC_ENABLED
+ static void porf_coro_gc_scan(porf_coro_call* call) {
++  // a direct call has no callee, so before the first step only this holds the closure
++  if (call->env != 0) porf_gc_mark_js((f64)call->env, ${TYPES.__porffor_closureenv});
+   porf_gc_mark_js(call->callee.val, call->callee.type);
+   porf_gc_mark_js(call->thisv.val, call->thisv.type);
+   porf_gc_mark_js(call->newtv.val, call->newtv.type);

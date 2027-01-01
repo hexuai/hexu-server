@@ -1,0 +1,31 @@
+diff --git a/compiler/codegen.js b/compiler/codegen.js
+index 37bc1a2..833dfac 100644
+--- a/compiler/codegen.js
++++ b/compiler/codegen.js
+@@ -2964,12 +2964,10 @@ const typeAnnoToIrType = x => {
+   return null;
+ };
+ 
+-const extractTypeAnnotation = (decl, unwrapPromise = false) => {
++const extractTypeAnnotation = decl => {
+   let a = decl;
+   // a function type's annotation is its return type, a type predicate's the narrowed type
+   while (a.typeAnnotation && a.type !== 'TSFunctionType' && a.type !== 'TSConstructorType' && a.type !== 'TSTypePredicate') a = a.typeAnnotation;
+-  if (unwrapPromise && a.type === 'TSTypeReference' && a.typeName?.name === 'Promise') a = a.typeParameters?.params?.[0];
+-  if (!a) return {};
+ 
+   let types = null, type = null, irType = null;
+   if (a.typeName) {
+@@ -6882,9 +6880,9 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
+   addFunc(func);
+   funcsByIndex[func.index] = func;
+ 
+-  if (typedInput && decl.returnType) {
+-    // unwrap Promise<T> for async functions
+-    const { type, types, irType } = extractTypeAnnotation(decl.returnType, func.async && !func.generator);
++  // Async return values can be thenables. Their annotations describe the resolved value.
++  if (typedInput && decl.returnType && !(func.async && !func.generator)) {
++    const { type, types, irType } = extractTypeAnnotation(decl.returnType);
+     if (irType != null) {
+       func.retType = irType;
+       // a raw return type cannot carry the constructed object
