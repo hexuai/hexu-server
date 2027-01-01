@@ -1,0 +1,78 @@
+name: Windows bundled plugin benchmark
+on:
+  push:
+    branches: [tempo/windows-plugin-benchmark]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    name: Compare Windows plugin builds
+    runs-on: windows-2025
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e777c5301856e88645179fd89afb5b513ad705a0
+          path: .deps/baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu-paseo
+          ref: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu
+          ref: 30cf4a93bc9db199fe60e290e6d987ced8d335b6
+          path: .deps/hexu
+          submodules: recursive
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: CLANG64
+          update: false
+          path-type: inherit
+          install: >-
+            make unzip
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libuv
+            mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-brotli
+            mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-sqlite3
+      - name: Configure the MSYS2 toolchain
+        shell: msys2 {0}
+        run: |
+          clang64=$(cygpath -m /clang64)
+          printf '%s\n%s\n' "$(cygpath -w /clang64/bin)" "$(cygpath -w /usr/bin)" >> "$GITHUB_PATH"
+          {
+            printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64"
+            printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64"
+            printf 'PYTHON=python\n'
+            printf 'HEXU_PASEO_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu-paseo")"
+            printf 'HEXU_PLUGINS_DIR=%s\n' "$(cygpath -m "$GITHUB_WORKSPACE/.deps/hexu/plugins")"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Prepare two bundled plugins and their runtime
+        run: |
+          bash scripts/rehearse-windows-plugins.sh prepare
+      - name: Compile serial baseline
+        run: |
+          bash scripts/rehearse-windows-plugins.sh baseline
+      - name: Compile with two workers
+        run: |
+          bash scripts/rehearse-windows-plugins.sh cold
+      - name: Restore cache and verify artifacts
+        run: |
+          bash scripts/rehearse-windows-plugins.sh warm
