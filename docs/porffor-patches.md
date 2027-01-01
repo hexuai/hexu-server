@@ -36,6 +36,7 @@ Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/hexuai/hexu/blo
 [38](#38-gc-throw-rangeerror-on-span-exhaustion) (GC OOM; Open issue; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts)),
 [40](#40-gc-mark-builtin-object-roots-as-objects) (GC roots; Ready; `make porffor-gc-root-type-check`),
 [41](#41-gc-check-block-kind-and-extent-before-tracing) (GC tracing; Ready; `make porffor-gc-root-type-check`),
+[42](#42-codegen-keep-loop-captures-with-their-function) (Codegen; Ready; `make porffor-loop-closure-check`),
 [bcryptjs-cipher](#bcryptjs-cipher-dependency-patch) (`bcryptjs`; Downstream; `make porffor-bcrypt-check`).
 
 ## Compiler and runtime patches (`patches/porffor/`)
@@ -185,3 +186,7 @@ Applied to `paseo/node_modules/` by `make patches` after `make porffor-deps`.
 [bcryptjs-cipher.patch](../porffor/node-modules-patches/bcryptjs-cipher.patch) (`paseo/node_modules/bcryptjs/index.js`): Blowfish `_encipher` Feistel rounds in inline u32 C (`Porffor.c`) under Porffor (`process.versions?.v8 === "0.0.0"`); salt/cost/password/verify stay JS (pure-JS cost-12 bcrypt took 8–35 s, missing CLI auth deadlines).
 Check: `make porffor-bcrypt-check` ([smoke](../porffor/smoke/bcrypt-smoke.mjs)).
 Upstream: Downstream only.
+
+### `42`: codegen: keep loop captures with their function
+
+[42](../porffor/patches/42-codegen-keep-loop-captures-with-their-function.patch) (`compiler/codegen.js`) keeps per-iteration snapshots on the closure that owns them. When a nested callback invokes a captured function, that function carries its own environment. Copying its loop bindings into the caller's snapshot can try to read a renamed local outside its scope. Run `make porffor-loop-closure-check`.

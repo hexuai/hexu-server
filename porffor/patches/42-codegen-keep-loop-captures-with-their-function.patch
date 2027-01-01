@@ -1,0 +1,79 @@
+diff --git a/compiler/codegen.js b/compiler/codegen.js
+index 37bc1a2..797726c 100644
+--- a/compiler/codegen.js
++++ b/compiler/codegen.js
+@@ -347,7 +347,7 @@ const directCallOnlyFunctionBinding = (scope, kind, name, node, func) =>
+   (kind === 'const' || (kind === 'var' && (node._directCallMinStart ?? -1) > (node._declarator?.end ?? node.end ?? node.start ?? 0))) &&
+   !func.selfAware &&
+   // a direct call passes the caller's env, not the snapshot per-iteration captures need
+-  getClosureSnapshotCaptureNames(func).length === 0 &&
++  getPerIterationClosureCaptureNames(func).length === 0 &&
+   (node._directCallRefs ?? 0) > 0 &&
+   (node._valueRefs ?? 0) === 0 &&
+   (node._writes ?? 0) === 0 &&
+@@ -400,25 +400,6 @@ const getPerIterationClosureCaptureNames = func => {
+   return func.perIterationClosureCaptureNames = out;
+ };
+ 
+-const getClosureSnapshotCaptureNames = func => {
+-  if (!func) return [];
+-  if (func.closureSnapshotCaptureNames) return func.closureSnapshotCaptureNames;
+-
+-  const out = new Set(getPerIterationClosureCaptureNames(func));
+-
+-  for (const name in func.closureCaptures ?? {}) {
+-    const capture = func.closureCaptures[name];
+-    const capturedFunc = capture?.node?._func;
+-    if (!capturedFunc) continue;
+-
+-    for (const name of getPerIterationClosureCaptureNames(capturedFunc)) {
+-      out.add(name);
+-    }
+-  }
+-
+-  return func.closureSnapshotCaptureNames = [ ...out ];
+-};
+-
+ const closureOwnerMatches = (scope, owner) =>
+   scope?.ast === owner ||
+   scope?.ast?._closureSource === owner ||
+@@ -441,7 +422,7 @@ const closureEnvNode = (scope, name, owner) => {
+       node = memberNode(node, { type: 'Literal', value: 0 }, true, { _closureSlot: 0 });
+     }
+     // snapshots sit between a function's own env and its parent's
+-    const names = getClosureSnapshotCaptureNames(scope);
++    const names = getPerIterationClosureCaptureNames(scope);
+     slot = names.indexOf(name) + 1;
+     if (slot) break;
+     if (names.length) {
+@@ -495,10 +476,10 @@ const makeClosureEnv = (scope, parent, count, values = null) => {
+   return valOf(pointer, TYPES.__porffor_closureenv);
+ };
+ 
+-// per-iteration captures get a snapshot env chained to the parent
++// Snapshot only this function's loop bindings. Captured function values own their snapshots.
+ const closureEnvFor = (scope, func) => {
+   const env = currentClosureEnv(scope);
+-  const snap = getClosureSnapshotCaptureNames(func);
++  const snap = getPerIterationClosureCaptureNames(func);
+   if (snap.length === 0) return env;
+ 
+   const parent = reuse(scope, env);
+@@ -2250,7 +2231,7 @@ const generateCall = (scope, decl) => {
+   if (decl.callee.type === 'FunctionExpression' || decl.callee.type === 'ArrowFunctionExpression') {
+     [ iifeFunc ] = generateFunc(scope, decl.callee, true);
+     name = iifeFunc.name;
+-    if (getClosureSnapshotCaptureNames(iifeFunc).length > 0) iifeEnv = closureEnvFor(scope, iifeFunc);
++    if (getPerIterationClosureCaptureNames(iifeFunc).length > 0) iifeEnv = closureEnvFor(scope, iifeFunc);
+   }
+ 
+   if (name?.startsWith('__Porffor_IR_')) {
+@@ -2550,7 +2531,7 @@ const generateCall = (scope, decl) => {
+     } else if (!func && !isLocal && !closureBacked && name) {
+       func = resolveNamedFunction(scope, name) ?? globalFuncByName(scope, name);
+       if (decl.callee.start != null && !decl.callee._resolvedBinding && !globalThis.precompile && expressionNamed(func)) func = null;
+-      if (getClosureSnapshotCaptureNames(func).length > 0) directCallEnv = closureEnvFor(scope, func);
++      if (getPerIterationClosureCaptureNames(func).length > 0) directCallEnv = closureEnvFor(scope, func);
+       if (!func && name in builtinFuncs) isBuiltin = true;
+     }
+     if (!func && !isBuiltin && !isLocal && !closureBacked && scope.name === name) func = scope;
