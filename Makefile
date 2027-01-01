@@ -457,6 +457,9 @@ porffor-package: porffor-web-ui
 	  $(call copy_porffor_assets,$$dest) \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
+	  CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	    --bin hexu-paseo-wasm --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \
+	  cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-paseo-wasm$(EXE)" "$$dest/"; \
 	  if [ -d "$(PLUGINS_DIR)" ]; then \
 	    dest_native=$$($(if $(EXE),cygpath -m "$$dest",printf '%s' "$$dest")); \
 	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \

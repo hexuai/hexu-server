@@ -14,7 +14,13 @@ autobins = false
 name = "hexu-server"
 path = "src/server.rs"
 
+[[bin]]
+name = "hexu-paseo-wasm"
+path = "src/wasm.rs"
+
 [dependencies]
+base64 = "0.23.1"
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 serde_json = "1"
 tempfile = "3"
 url = "2"

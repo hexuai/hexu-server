@@ -147,8 +147,14 @@ function findHeadlessActionEntry(dir: string): string | null {
   }
 }
 
+function declaresWasm(dir: string): boolean {
+  const path = join(dir, "paseo-plugin.json");
+  return existsSync(path) && Object.hasOwn(JSON.parse(readFileSync(path, "utf8")), "wasm");
+}
+
 // Match hexu-ui plugin_aot::find_client_entry precedence.
 export function findClientEntry(dir: string): string | null {
+  if (declaresWasm(dir)) return null;
   for (const name of clientEntries) {
     const candidate = join(dir, name);
     if (existsSync(candidate)) return candidate;
@@ -157,6 +163,7 @@ export function findClientEntry(dir: string): string | null {
 }
 
 export function findServerEntry(dir: string): string | null {
+  if (declaresWasm(dir)) return null;
   for (const name of serverEntries) {
     const candidate = join(dir, name);
     if (existsSync(candidate)) return candidate;

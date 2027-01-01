@@ -345,3 +345,29 @@ withOtherDrive("stores a compiled server plugin when the temporary folder is on 
   const output = join(runtime, "prebuilt", nativeServerExecutableName("rev", "bundle"));
   expect(readFileSync(output, "utf8")).toBe("compiled");
 });
+
+test("Wasm roles stage once and bypass both native compilers", async () => {
+  const root = fixture();
+  const dir = join(root, "src", "alias");
+  const dest = join(root, "plugins");
+  mkdirSync(dir, { recursive: true });
+  const manifest = (ui: string) => writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({
+    id: "paseo-alias", wasm: { abi: 1, ui, server: "alias.wasm" },
+  }));
+  for (const name of ["index.client.tsx", "index.server.ts"]) writeFileSync(join(dir, name), "throw Error()");
+  const bytes = Buffer.from("0061736d01000000", "hex");
+  writeFileSync(join(dir, "alias.wasm"), bytes);
+  writeFileSync(join(dir, "other.wasm"), bytes);
+  manifest("../alias.wasm");
+  expect(() => stageBundledPlugins(join(root, "src"), dest)).toThrow("local Wasm");
+  manifest("alias.wasm");
+  expect(stageBundledPlugins(join(root, "src"), dest)).toEqual(["alias"]);
+  expect(readdirSync(join(dest, "alias")).sort()).toEqual(["alias.wasm", "paseo-plugin.json"]);
+  expect(readFileSync(join(dest, "alias", "alias.wasm"))).toEqual(bytes);
+  for (const name of ["index.client.tsx", "index.server.ts"]) writeFileSync(join(dest, "alias", name), "throw Error()");
+  mkdirSync(join(root, "plugin-runtime"));
+  writeFileSync(join(root, "plugin-runtime", "revision"), "v1");
+  const fail = (): never => { throw new Error("unexpected compiler call"); };
+  expect(await precompileBundledPlugins(root, fail)).toEqual([]);
+  expect(await precompileBundledServerPlugins(root, { bundleServer: fail, compileServer: fail })).toEqual([]);
+});
