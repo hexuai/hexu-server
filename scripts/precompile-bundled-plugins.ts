@@ -422,7 +422,7 @@ export async function precompileBundledServerPlugins(
   const budget = Number.isSafeInteger(requestedBudget) && requestedBudget > 0
     ? requestedBudget
     : Math.min(8, availableParallelism());
-  const workers = Math.max(1, Math.min(options.jobs ?? defaultJobs(), bundles.size, budget));
+  const workers = Math.max(1, Math.min(options.jobs ?? 1, bundles.size, budget));
   const jobsPerWorker = Math.max(1, Math.floor(budget / workers));
   const workDir = mkdtempSync(join(prebuiltDir, ".work-"));
   try {
@@ -445,21 +445,24 @@ async function main() {
   if (!releaseArg) throw new Error("usage: precompile-bundled-plugins.ts <staged-release>");
   const release = resolve(releaseArg);
   const target = resolvePluginTarget();
-  const requestedJobs = Number(process.env.HEXU_PLUGIN_JOBS);
-  const jobs = Number.isInteger(requestedJobs) && requestedJobs > 0
-    ? Math.min(requestedJobs, availableParallelism())
-    : defaultJobs();
+  const clientJobs = configuredJobs(process.env.HEXU_PLUGIN_JOBS, defaultJobs());
+  const serverJobs = configuredJobs(process.env.HEXU_SERVER_PLUGIN_JOBS, 1);
   const revision = join(release, "plugin-runtime", "revision");
   const hasRuntime = existsSync(revision);
   const cache = hasRuntime ? pluginCache(release, target, readFileSync(revision, "utf8")) : undefined;
   const started = performance.now();
-  const clients = await precompileBundledPlugins(release, compileClient, target, { jobs, cache });
+  const clients = await precompileBundledPlugins(release, compileClient, target, { jobs: clientJobs, cache });
   console.log(`precompiled ${clients.length} bundled client plugins: ${clients.join(", ")}`);
   if (hasRuntime) {
-    const servers = await precompileBundledServerPlugins(release, { jobs, cache, target });
+    const servers = await precompileBundledServerPlugins(release, { jobs: serverJobs, cache, target });
     console.log(`precompiled ${servers.length} bundled server plugins: ${servers.join(", ")}`);
   }
-  console.log(`Bundled plugin precompilation: ${((performance.now() - started) / 1000).toFixed(2)}s (up to ${jobs} workers)`);
+  console.log(`Bundled plugin precompilation: ${((performance.now() - started) / 1000).toFixed(2)}s (client workers: ${clientJobs}, server workers: ${serverJobs})`);
+}
+
+function configuredJobs(value: string | undefined, fallback: number): number {
+  const requested = Number(value);
+  return Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, availableParallelism()) : fallback;
 }
 
 function pluginCache(release: string, target: PluginBuildTarget, revision: string): PluginArtifactCache | undefined {
