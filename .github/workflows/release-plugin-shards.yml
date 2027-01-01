@@ -188,10 +188,7 @@ jobs:
         shell: bash
         run: |
           root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          {
-            printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root"
-            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/previous\n' "$root"
-          } >> "$GITHUB_ENV"
+          printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root" >> "$GITHUB_ENV"
       - name: Precompile dirty plugin entrypoints
         env:
           HEXU_PLUGIN_JOB: ${{ toJSON(matrix.plugin) }}
