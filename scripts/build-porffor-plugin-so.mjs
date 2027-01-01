@@ -564,6 +564,8 @@ void paseo_plugin_free(char* ptr) {
       "-lbcrypt",
       "-lws2_32",
       "-ladvapi32",
+      // Match the server runtime. MinGW supplies clock_gettime64 in winpthreads.
+      ...(cross ? [] : ["-Wl,-Bstatic", "-lpthread", "-Wl,-Bdynamic"]),
     ];
   } else if (target.os === "darwin") {
     const darwinArch = target.arch === "arm64" ? "arm64" : "x86_64";
