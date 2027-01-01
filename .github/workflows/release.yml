@@ -10,7 +10,7 @@ on:
       paseo_ref:
         description: Branch, tag, or commit of maci0/hexu-paseo to compile
         type: string
-        default: main
+        default: 0.23.2-tp
       plugins_ref:
         description: Branch, tag, or commit of maci0/hexu for bundled plugins
         type: string
@@ -35,14 +35,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || 'main' }}
-          path: ../hexu-paseo
+          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu
           ref: ${{ inputs.plugins_ref || 'main' }}
-          path: ../hexu
+          path: .deps/hexu
           sparse-checkout: plugins
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -80,8 +80,8 @@ jobs:
           workload: hexu-server
       - name: Build and verify hexu-server-linux-x64
         env:
-          HEXU_PASEO_DIR: ${{ github.workspace }}/../hexu-paseo
-          HEXU_PLUGINS_DIR: ${{ github.workspace }}/../hexu/plugins
+          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+          HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
         run: |
           cargo test --locked
           make porffor-deps
@@ -110,14 +110,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || 'main' }}
-          path: ../hexu-paseo
+          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu
           ref: ${{ inputs.plugins_ref || 'main' }}
-          path: ../hexu
+          path: .deps/hexu
           sparse-checkout: plugins
           persist-credentials: false
       - uses: msys2/setup-msys2@8e9c9117440199a01655e7a48050b33b2e35aa85 # v2
@@ -142,8 +142,8 @@ jobs:
           rustup default 1.101.0
       - name: Build and verify hexu-server-windows-x64.exe
         env:
-          HEXU_PASEO_DIR: ${{ github.workspace }}/../hexu-paseo
-          HEXU_PLUGINS_DIR: ${{ github.workspace }}/../hexu/plugins
+          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+          HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
         run: |
           cargo test --locked
           make porffor-deps
@@ -179,14 +179,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: ${{ inputs.paseo_ref || 'main' }}
-          path: ../hexu-paseo
+          ref: ${{ inputs.paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu
           ref: ${{ inputs.plugins_ref || 'main' }}
-          path: ../hexu
+          path: .deps/hexu
           sparse-checkout: plugins
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -199,8 +199,8 @@ jobs:
           rustup default 1.101.0
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
-          HEXU_PASEO_DIR: ${{ github.workspace }}/../hexu-paseo
-          HEXU_PLUGINS_DIR: ${{ github.workspace }}/../hexu/plugins
+          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+          HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
           PKG_CONFIG_PATH: /opt/homebrew/opt/openssl@3/lib/pkgconfig:/usr/local/opt/openssl@3/lib/pkgconfig
         run: |
           cargo test --locked
