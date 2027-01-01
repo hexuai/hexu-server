@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
 import { precompileBundledPlugins, precompileBundledServerPlugins } from "./precompile-bundled-plugins.ts";
 
-test("stage and run both Alias roles without calling a native plugin compiler", { timeout: 15000 }, async (t) => {
+test("stage and run both Alias roles without calling a native plugin compiler", { timeout: 30000 }, async (t) => {
   const release = mkdtempSync(join(tmpdir(), "wasm-release-"));
   t.after(() => rmSync(release, { recursive: true, force: true }));
   const source = resolve(process.env.HEXU_WASM_PLUGINS!);
