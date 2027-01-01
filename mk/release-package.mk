@@ -36,7 +36,7 @@ porffor-package: $(if $(PORFFOR_PREPARED_CORE),gateway,porffor-web-ui)
 	  mkdir -p "$$dest"; \
 	  $(if $(PORFFOR_PREPARED_CORE),\
 	  cp -P -R "$(PORFFOR_PREPARED_CORE)/." "$$dest"/; \
-	  rm -f "$$dest/licenses-native.txt"; \
+	  rm -f "$$dest/licenses-native.txt" "$$dest/esbuild-api.cjs"; \
 	  cp "$(BUILD_DIR)/porffor/hexu-server$(EXE)" "$$dest/"; \
 	  $(if $(EXE),cp "$$dest/hexu-server.exe" "$$dest/paseo.exe",ln -s hexu-server "$$dest/paseo");, \
 	  $(call copy_porffor_assets,$$dest) \

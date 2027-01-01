@@ -139,7 +139,7 @@ jobs:
         id: core-key
         env:
           PASEO_COMMIT: ${{ needs.sources.outputs.paseo }}
-          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'porffor/**', 'porffor-revision', 'deps/**', 'scripts/stage-gateway.ts', 'scripts/static-libs.sh', 'scripts/zig-cc.sh', 'scripts/transcribe-release.ts') }}
+          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'porffor/**', 'porffor-revision', 'deps/**', 'scripts/stage-gateway.ts', 'scripts/static-libs.sh', 'scripts/zig-cc.sh', 'scripts/transcribe-release.ts', 'scripts/stage-release-esbuild.ts') }}
         run: |
           key=$({
             printf '%s\n' "$PASEO_COMMIT" "$RELEASE_INPUTS" "$TRANSCRIBE_TAG"
@@ -252,8 +252,8 @@ jobs:
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
         run: |
           cargo test --locked
-          make porffor-deps
-          make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core"
+          HEXU_ESBUILD_API_PATH="$PWD/builds/release-core/esbuild-api.cjs" \
+            make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core" PACKAGE_LEVEL=8
           (cd dist && sha256sum -c hexu-server-linux-x64.sha256)
           HEXU_RELEASE_BINARY=dist/hexu-server-linux-x64 node --test scripts/prebuilt-release.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

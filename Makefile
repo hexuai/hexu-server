@@ -477,6 +477,7 @@ release-core-sidecars: porffor-supervisor porffor-terminal-worker porffor-speech
 release-core-runtime: porffor-plugin-runtime
 	mkdir -p "$(RELEASE_CORE_PART)"
 	cp -P -R "$(PLUGIN_RUNTIME)" "$(RELEASE_CORE_PART)/"
+	$(NODE) "$(ROOT_NATIVE)/scripts/stage-release-esbuild.ts" "$(PASEO_NATIVE)" "$(BUILD_DIR_NATIVE)/release-core/esbuild-api.cjs"
 
 include $(ROOT)/mk/release-package.mk
 
