@@ -36,6 +36,7 @@ Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/hexuai/hexu/blo
 [38](#38-gc-throw-rangeerror-on-span-exhaustion) (GC OOM; Open issue; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts)),
 [40](#40-gc-mark-builtin-object-roots-as-objects) (GC roots; Ready; `make porffor-gc-root-type-check`),
 [41](#41-gc-check-block-kind-and-extent-before-tracing) (GC tracing; Ready; `make porffor-gc-root-type-check`),
+[42](#42-codegen-keep-loop-captures-with-their-function) (Codegen; Ready; `make porffor-loop-closure-check`),
 [bcryptjs-cipher](#bcryptjs-cipher-dependency-patch) (`bcryptjs`; Downstream; `make porffor-bcrypt-check`).
 
 ## Compiler and runtime patches (`patches/porffor/`)
@@ -175,6 +176,10 @@ Upstream: Ready (2 lines).
 [41](../porffor/patches/41-gc-check-block-kind-and-extent-before-tracing.patch) (`compiler/render.js`): a reference that disagrees with its block about being a function or closure environment keeps the block alive but traces it as the kind it was allocated with. Closure environments, coroutines, promises, promise reactions, ropes, collections, regular expressions and weak arrays are traced only when their header and slots fit their block. A wrong reference can then no longer send the collector outside a block.
 Check: `make porffor-gc-root-type-check` passes with `40` or `41` alone and crashes with neither; `make porffor-generator-gc-check`, `make porffor-gc-pause-check`.
 Upstream: Ready; propose after `40`.
+
+### `42`: codegen: keep loop captures with their function
+
+[42](../porffor/patches/42-codegen-keep-loop-captures-with-their-function.patch) (`compiler/codegen.js`) keeps per-iteration snapshots on the closure that owns them. When a nested callback invokes a captured function, that function carries its own environment. Copying its loop bindings into the caller's snapshot can try to read a renamed local outside its scope. Run `make porffor-loop-closure-check`.
 
 ## Dependency patches (`patches/porffor-node-modules/`)
 

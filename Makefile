@@ -117,7 +117,7 @@ porffor-latest:
 	$(MAKE) porffor-smoke
 
 porffor-smoke: porffor-regexp-check porffor-event-loop-delay-check porffor-signal-check \
-  porffor-async-return-check porffor-call-return-type-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
+  porffor-async-return-check porffor-call-return-type-check porffor-loop-closure-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
   porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check \
   porffor-gc-root-type-check porffor-gc-pause-check porffor-node-parity-check
 
@@ -442,6 +442,12 @@ porffor-call-return-type-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-call-return-type-check.ts" -o "$(BUILD_DIR)/porffor/call-return-type-check$(EXE)"
 	"$(BUILD_DIR)/porffor/call-return-type-check$(EXE)"
+
+.PHONY: porffor-loop-closure-check
+porffor-loop-closure-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/porffor/smoke/loop-closure.ts" -o "$(BUILD_DIR)/porffor/loop-closure$(EXE)"
+	"$(BUILD_DIR)/porffor/loop-closure$(EXE)"
 
 porffor-sqlite-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
