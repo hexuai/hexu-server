@@ -34,9 +34,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
-      HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
     runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     steps:
@@ -97,7 +94,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CACHE_ARTIFACT: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-        run: node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
+        run: |
+          {
+            printf 'HEXU_PLUGIN_CACHE_DIR=%s/hexu-plugin-cache\n' "$RUNNER_TEMP"
+            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/hexu-plugin-cache-previous\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+          node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
       - &restore_plugin_cache
         name: Restore the previous release plugin cache
         if: steps.plugin-cache.outputs.run-id != ''
@@ -144,9 +146,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
-      HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
     runs-on: windows-2025
     # Compiling the bundled plugins takes up to an hour of it.
     timeout-minutes: 150
