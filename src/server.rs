@@ -1,5 +1,6 @@
 //! The unpacked service. The payload launcher in main.rs runs this binary.
 mod backend;
+mod capability_scope;
 mod gateway;
 
 use std::{env, io, process::Command};
@@ -29,6 +30,18 @@ fn run() -> io::Result<i32> {
         let cli = exe.with_file_name(format!("hexu-paseo{}", env::consts::EXE_SUFFIX));
         return passthrough(Command::new(cli).args(args));
     };
+
+    if let Some(config) = env::var_os(capability_scope::CONFIG_ENV) {
+        let scope = capability_scope::CapabilityScope::load(config.as_ref()).map_err(|error| {
+            io::Error::new(error.kind(), format!("capability scope config: {error}"))
+        })?;
+        if scope.requires_enforcement() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "restrictive capability scopes require a capability-aware gateway",
+            ));
+        }
+    }
 
     let launch = Launch::parse(exe, options)?;
     tokio::runtime::Builder::new_multi_thread()

@@ -439,3 +439,33 @@ async fn benchmark() {
     }
     server.stop(Signal::TERM).await;
 }
+
+#[tokio::test]
+async fn startup_rejects_invalid_or_unenforceable_capability_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scopes.json");
+    for (contents, error) in [
+        (None, "capability scope config:"),
+        (Some("{}"), "expected defaultAllow and capabilities"),
+        (
+            Some(r#"{"defaultAllow":true,"capabilities":{"files.write":false}}"#),
+            "restrictive capability scopes require a capability-aware gateway",
+        ),
+    ] {
+        if let Some(contents) = contents {
+            fs::write(&path, contents).unwrap();
+        }
+        let output = timeout(
+            LIMIT,
+            command(dir.path())
+                .env("HEXU_CAPABILITY_SCOPE_CONFIG", &path)
+                .args(["serve", "--listen", "127.0.0.1:0"])
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(error));
+    }
+}
