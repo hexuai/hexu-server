@@ -25,6 +25,7 @@ const TOP_LEVEL_FILES = new Set([
 const OVERVIEW_LOCALE_RE = /^OVERVIEW\.[A-Za-z0-9_-]+\.md$/;
 const CODE_DIRS = ["client", "server", "shared", "src"] as const;
 const SKIP_DIRS = new Set([".git", "node_modules", "tests", "__tests__", "testing"]);
+const ROOT_CODE_RE = /^[^.].*\.(?:[cm]?[jt]s|[jt]sx)$/;
 const TEST_FILE_RE = /\.(?:test|spec|test-support)\.[^.]+$/;
 
 interface PluginManifest {
@@ -150,7 +151,8 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
     mkdirSync(outDir, { recursive: true });
 
     for (const name of children.sort()) {
-      if (!TOP_LEVEL_FILES.has(name) && !OVERVIEW_LOCALE_RE.test(name)) continue;
+      if (!TOP_LEVEL_FILES.has(name) && !OVERVIEW_LOCALE_RE.test(name) &&
+          !(ROOT_CODE_RE.test(name) && !TEST_FILE_RE.test(name))) continue;
       const srcPath = join(pluginDir, name);
       const fileStat = lstatSync(srcPath);
       if (!fileStat.isFile() || fileStat.isSymbolicLink()) continue;
