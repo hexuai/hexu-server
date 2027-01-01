@@ -28,6 +28,9 @@ jobs:
     name: Build and verify hexu-server (Linux x64)
     runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -78,10 +81,31 @@ jobs:
       - uses: ./.github/actions/zig-cache
         with:
           workload: hexu-server
+      - &find_plugin_cache
+        name: Find the previous release plugin cache
+        id: plugin-cache
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_ARTIFACT: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
+        run: node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
+      - &restore_plugin_cache
+        name: Restore the previous release plugin cache
+        if: steps.plugin-cache.outputs.run-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/hexu-plugin-cache-previous
+          run-id: ${{ steps.plugin-cache.outputs.run-id }}
+          github-token: ${{ github.token }}
       - name: Build and verify hexu-server-linux-x64
         env:
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
+          HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
+          HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
         run: |
           cargo test --locked
           make porffor-deps
@@ -95,11 +119,25 @@ jobs:
             dist/hexu-server-linux-x64.sha256
             dist/licenses-linux-x64.txt
           if-no-files-found: error
+      - &save_plugin_cache
+        name: Save the bundled plugin cache for the next release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/hexu-plugin-cache/
+          if-no-files-found: ignore
+          retention-days: 30
+          compression-level: 3
 
   windows:
     name: Build and verify hexu-server (Windows x64)
     runs-on: windows-2025
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: msys2 {0}
@@ -140,10 +178,14 @@ jobs:
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
+      - *find_plugin_cache
+      - *restore_plugin_cache
       - name: Build and verify hexu-server-windows-x64.exe
         env:
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
+          HEXU_PLUGIN_CACHE_DIR: ${{ runner.temp }}/hexu-plugin-cache
+          HEXU_PLUGIN_CACHE_PREVIOUS: ${{ runner.temp }}/hexu-plugin-cache-previous
         run: |
           cargo test --locked
           make porffor-deps
@@ -156,6 +198,7 @@ jobs:
             dist/hexu-server-windows-x64.exe
             dist/hexu-server-windows-x64.exe.sha256
           if-no-files-found: error
+      - *save_plugin_cache
 
   macos:
     name: Build and verify hexu-server (macOS ${{ matrix.label }})

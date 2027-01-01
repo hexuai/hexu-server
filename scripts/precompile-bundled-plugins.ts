@@ -499,7 +499,7 @@ function pluginCache(release: string, target: PluginBuildTarget, revision: strin
       inputs.push(sha256(process.env.ESBUILD_BINARY_PATH).toString("hex"));
     }
     const fingerprint = createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
-    return { root, fingerprint };
+    return { root, fingerprint, previousRoot: process.env.HEXU_PLUGIN_CACHE_PREVIOUS };
   } catch (error) {
     console.warn(`Plugin cache unavailable: ${error}`);
     return undefined;

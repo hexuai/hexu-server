@@ -169,7 +169,7 @@ test("restores matching client artifacts and rebuilds when source, target, or co
   const cache = { root: fixture(), fingerprint: "compiler-1" };
   const target = resolvePluginTarget("linux", "x64");
   let compiles = 0;
-  async function packageClient(source: string, platform = target, fingerprint = cache.fingerprint) {
+  async function packageClient(source: string, platform = target, cacheInput = cache) {
     const release = fixture();
     const plugin = join(release, "plugins", "demo");
     mkdirSync(plugin, { recursive: true });
@@ -177,7 +177,7 @@ test("restores matching client artifacts and rebuilds when source, target, or co
     await precompileBundledPlugins(release, (entry, output) => {
       compiles += 1;
       writeFileSync(output, readFileSync(entry));
-    }, platform, { cache: { ...cache, fingerprint } });
+    }, platform, { cache: cacheInput });
     const library = join(release, "aot-plugins", clientLibraryName("demo", sourceHash(plugin), platform));
     expect(readFileSync(library, "utf8")).toBe(source);
     expect(readFileSync(library + ".sha256", "utf8").trim()).toBe(
@@ -186,12 +186,15 @@ test("restores matching client artifacts and rebuilds when source, target, or co
   }
   await packageClient("one");
   await packageClient("one");
+  const nextCache = { root: fixture(), fingerprint: cache.fingerprint, previousRoot: cache.root };
+  await packageClient("one", target, nextCache);
+  expect(readdirSync(nextCache.root)).toEqual(readdirSync(cache.root));
   expect(compiles).toBe(1);
   writeFileSync(join(cache.root, readdirSync(cache.root)[0]!), "corrupt");
   await packageClient("one");
   await packageClient("two");
   await packageClient("one", resolvePluginTarget("win32", "x64"));
-  await packageClient("one", target, "compiler-2");
+  await packageClient("one", target, { ...cache, fingerprint: "compiler-2" });
   expect(compiles).toBe(5);
 });
 
