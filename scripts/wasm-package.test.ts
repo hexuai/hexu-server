@@ -24,8 +24,13 @@ test("stage and run both Alias roles without calling a native plugin compiler", 
   const fail = (): never => { throw new Error("Unexpected plugin compilation"); };
   assert.deepEqual(await precompileBundledPlugins(release, fail), []);
   assert.deepEqual(await precompileBundledServerPlugins(release, { bundleServer: fail, compileServer: fail }), []);
+  const dirty = new Map();
+  await precompileBundledPlugins(release, fail, undefined, { dirty });
+  await precompileBundledServerPlugins(release, { bundleServer: fail, compileServer: fail, dirty });
+  assert.equal(dirty.size, 0);
+  assert.deepEqual(await precompileBundledPlugins(release, fail, undefined, { requireCacheHit: true }), []);
   assert.deepEqual(await precompileBundledServerPlugins(release, {
-    bundleServer: fail, compileServer: fail, shard: { index: 0, count: 3 }, requireCacheHit: true,
+    bundleServer: fail, compileServer: fail, requireCacheHit: true,
   }), []);
 
   const native = join(process.env.HEXU_PASEO_DIR!, "packages/server/src/server/plugins/wasm-native.ts");

@@ -30,8 +30,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "proce
 rustix = { version = "1", features = ["process"] }
 
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "abort"
 

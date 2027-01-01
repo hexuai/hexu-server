@@ -371,3 +371,53 @@ test("Wasm roles stage once and bypass both native compilers", async () => {
   expect(await precompileBundledPlugins(root, fail)).toEqual([]);
   expect(await precompileBundledServerPlugins(root, { bundleServer: fail, compileServer: fail })).toEqual([]);
 });
+
+test("plans only missing server bundles and requires verified shard outputs when assembling", async () => {
+  const release = fixture();
+  const cache = { root: fixture(), fingerprint: "fixture" };
+  const target = resolvePluginTarget();
+  const runtime = join(release, "plugin-runtime");
+  const prebuilt = join(runtime, "prebuilt");
+  mkdirSync(runtime);
+  writeFileSync(join(runtime, "revision"), "rev");
+  for (const id of ["alpha", "alpha-copy", "beta"]) {
+    const dir = join(release, "plugins", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.server.ts"), id === "alpha-copy" ? "alpha" : id);
+  }
+
+  const compiled: string[] = [];
+  const options = {
+    cache,
+    target,
+    bundleServer: async (entry: string) => readFileSync(entry, "utf8"),
+    compileServer: (bundle: string, _runtime: string, _work: string, path: string) => {
+      compiled.push(bundle);
+      writeFileSync(path, `binary:${bundle}`);
+    },
+  };
+
+  await precompileBundledServerPlugins(release, {
+    ...options, selection: { id: "alpha", client: false, server: true },
+  });
+  rmSync(prebuilt, { recursive: true });
+  const dirty = new Map();
+  await precompileBundledServerPlugins(release, { ...options, dirty });
+  expect([...dirty.values()]).toEqual([{ id: "beta", client: false, server: true }]);
+  expect(compiled).toEqual(["alpha"]);
+  await expect(precompileBundledServerPlugins(release, { ...options, requireCacheHit: true }))
+    .rejects.toThrow("Missing or invalid shard cache entry for server plugin beta");
+
+  await precompileBundledServerPlugins(release, {
+    ...options, selection: { id: "beta", client: false, server: true },
+  });
+  rmSync(prebuilt, { recursive: true });
+  dirty.clear();
+  await precompileBundledServerPlugins(release, { ...options, dirty });
+  expect(dirty.size).toBe(0);
+  await precompileBundledServerPlugins(release, { ...options, requireCacheHit: true });
+  expect(compiled).toEqual(["alpha", "beta"]);
+  for (const id of ["alpha", "beta"]) {
+    expect(readFileSync(join(prebuilt, nativeServerExecutableName("rev", id)), "utf8")).toBe(`binary:${id}`);
+  }
+});

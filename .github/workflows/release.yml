@@ -11,6 +11,9 @@ on:
         description: Validate Linux release packaging and startup only
         type: boolean
         default: false
+      cache_run:
+        description: Successful release workflow run ID to use for a warm validation
+        type: string
       paseo_ref:
         description: Branch, tag, or commit of hexuai/hexu-paseo to compile (empty for HEXU_PASEO_COMMIT)
         type: string
@@ -21,7 +24,7 @@ on:
 env:
   # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
   # a commit of hexuai/hexu-paseo 0.23.3-hexu, one of hexuai/hexu main, and a transcribe.cpp release.
-  HEXU_PASEO_COMMIT: b84b7f2101a2df04b3afd923517a0493979e879d
+  HEXU_PASEO_COMMIT: 31119953e835892d2751a995adb9c1b2276cfd64
   HEXU_PLUGINS_COMMIT: 3c104dfdad9c656c1072afa81208b879bf202971
   TRANSCRIBE_TAG: v0.6.0
 
@@ -39,6 +42,7 @@ jobs:
     outputs:
       paseo: ${{ steps.refs.outputs.paseo }}
       plugins: ${{ steps.refs.outputs.plugins }}
+      transcribe: ${{ env.TRANSCRIBE_TAG }}
     steps:
       - id: refs
         env:
@@ -59,7 +63,7 @@ jobs:
     with:
       host: linux-x64
       runners: ${{ vars.HEXU_SORTIE_RUNNER == '1' && '["self-hosted","Linux","X64","sortie"]' || '["ubuntu-24.04"]' }}
-      shards: '[0,1,2,3,4]'
+      cache_run: ${{ inputs.cache_run || '' }}
       paseo: ${{ needs.sources.outputs.paseo }}
       plugins: ${{ needs.sources.outputs.plugins }}
 
@@ -73,33 +77,69 @@ jobs:
     with:
       host: windows-x64
       runners: ${{ '["windows-2025"]' }}
-      shards: '[0,1,2,3]'
+      cache_run: ${{ inputs.cache_run || '' }}
       paseo: ${{ needs.sources.outputs.paseo }}
       plugins: ${{ needs.sources.outputs.plugins }}
 
-  plugins-macos:
+  plugins-macos-arm64:
     needs: sources
     if: inputs.linux_only != true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { host: darwin-arm64, runner: [macos-15] }
-          - { host: darwin-x64, runner: [macos-15-intel] }
     uses: ./.github/workflows/release-plugin-shards.yml
     permissions:
       contents: read
       actions: read
     with:
-      host: ${{ matrix.host }}
-      runners: ${{ toJSON(matrix.runner) }}
-      shards: '[0,1]'
+      host: darwin-arm64
+      runners: '["macos-15"]'
+      cache_run: ${{ inputs.cache_run || '' }}
       paseo: ${{ needs.sources.outputs.paseo }}
       plugins: ${{ needs.sources.outputs.plugins }}
 
+  plugins-macos-x64:
+    needs: sources
+    if: inputs.linux_only != true
+    uses: ./.github/workflows/release-plugin-shards.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      host: darwin-x64
+      runners: '["macos-15-intel"]'
+      cache_run: ${{ inputs.cache_run || '' }}
+      paseo: ${{ needs.sources.outputs.paseo }}
+      plugins: ${{ needs.sources.outputs.plugins }}
+
+  core-linux:
+    needs: sources
+    uses: ./.github/workflows/release-core.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      host: linux-x64
+      runners: ${{ vars.HEXU_SORTIE_RUNNER == '1' && '["self-hosted","Linux","X64","sortie"]' || '["ubuntu-24.04"]' }}
+      paseo: ${{ needs.sources.outputs.paseo }}
+      transcribe: ${{ needs.sources.outputs.transcribe }}
+      cache_run: ${{ inputs.cache_run || '' }}
+
+  core-windows:
+    needs: sources
+    if: inputs.linux_only != true
+    uses: ./.github/workflows/release-core.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      host: windows-x64
+      runners: '["windows-2025"]'
+      paseo: ${{ needs.sources.outputs.paseo }}
+      transcribe: ${{ needs.sources.outputs.transcribe }}
+      cache_run: ${{ inputs.cache_run || '' }}
+
+
   linux:
     name: Build and verify hexu-server (Linux x64)
-    needs: [sources, plugins-linux]
+    needs: [sources, plugins-linux, core-linux]
     permissions:
       contents: read
       actions: read
@@ -129,47 +169,42 @@ jobs:
         shell: bash
         run: |
           root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          {
-            printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root"
-            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/previous\n' "$root"
-          } >> "$GITHUB_ENV"
-      - name: Find the previous release plugin cache
-        id: plugin-cache
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CACHE_ARTIFACT: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-        run: |
-          node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
-      - name: Restore the previous release plugin cache
-        if: steps.plugin-cache.outputs.run-id != ''
-        continue-on-error: true
+          printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root" >> "$GITHUB_ENV"
+      - name: Download plugin shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ env.HEXU_PLUGIN_CACHE_PREVIOUS }}
-          run-id: ${{ steps.plugin-cache.outputs.run-id }}
-          github-token: ${{ github.token }}
-      - name: Download server plugin shards
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: hexu-plugin-shard-linux-x64-*
+          pattern: hexu-plugin-shard-linux-x64-${{ needs.plugins-linux.outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify and merge server plugin cache records
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" 5
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ needs.plugins-linux.outputs.count }}"
+      - name: Download Linux core components
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: hexu-core-linux-x64-*
+          merge-multiple: true
+          path: core-artifacts
+      - name: Assemble the verified Linux core
+        run: |
+          mkdir -p builds/release-core dist
+          (
+            cd core-artifacts
+            for part in cli worker sidecars runtime; do
+              sha256sum -c "$part.tar.zst.sha256"
+              zstd -dc "$part.tar.zst" | tar -xf - -C ../builds/release-core
+            done
+          )
       - name: Build and verify hexu-server-linux-x64
         env:
-          HEXU_SERVER_PLUGIN_CACHE_ONLY: "1"
+          HEXU_PLUGIN_CACHE_ONLY: "1"
           # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
           GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/.deps/hexu/plugins
         run: |
           cargo test --locked
-          make porffor-deps
-          make dist
+          HEXU_ESBUILD_API_PATH="$PWD/builds/release-core/esbuild-api.cjs" \
+            make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core" PACKAGE_LEVEL=8
           (cd dist && sha256sum -c hexu-server-linux-x64.sha256)
           HEXU_RELEASE_BINARY=dist/hexu-server-linux-x64 node --test scripts/prebuilt-release.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -182,7 +217,6 @@ jobs:
           if-no-files-found: error
       - &save_plugin_cache
         name: Save the bundled plugin cache for the next release
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -194,7 +228,7 @@ jobs:
 
   windows:
     name: Build and verify hexu-server (Windows x64)
-    needs: [sources, plugins-windows]
+    needs: [sources, plugins-windows, core-windows]
     permissions:
       contents: read
       actions: read
@@ -227,47 +261,43 @@ jobs:
         shell: bash
         run: |
           root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          {
-            printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root"
-            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/previous\n' "$root"
-          } >> "$GITHUB_ENV"
-      - name: Find the previous release plugin cache
-        id: plugin-cache
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CACHE_ARTIFACT: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-        run: |
-          node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
-      - name: Restore the previous release plugin cache
-        if: steps.plugin-cache.outputs.run-id != ''
-        continue-on-error: true
+          printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root" >> "$GITHUB_ENV"
+      - name: Download plugin shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ env.HEXU_PLUGIN_CACHE_PREVIOUS }}
-          run-id: ${{ steps.plugin-cache.outputs.run-id }}
-          github-token: ${{ github.token }}
-      - name: Download server plugin shards
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: hexu-plugin-shard-windows-x64-*
+          pattern: hexu-plugin-shard-windows-x64-${{ needs.plugins-windows.outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify and merge server plugin cache records
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" 4
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ needs.plugins-windows.outputs.count }}"
+      - name: Download Windows core components
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: hexu-core-windows-x64-*
+          merge-multiple: true
+          path: core-artifacts
+      - name: Assemble the verified Windows core
+        run: |
+          mkdir -p builds/release-core dist
+          (
+            cd core-artifacts
+            for part in cli worker sidecars runtime; do
+              sha256sum -c "$part.tar.zst.sha256"
+              zstd -dc "$part.tar.zst" | tar -xf - -C ../builds/release-core
+            done
+          )
       - name: Build and verify hexu-server-windows-x64.exe
         env:
-          HEXU_SERVER_PLUGIN_CACHE_ONLY: "1"
+          HEXU_PLUGIN_CACHE_ONLY: "1"
           # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
           GITHUB_TOKEN: ${{ github.token }}
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           uname -s
           env -u CC -u CXX cargo test --locked
-          make porffor-deps
-          make dist
+          prepared=$(cygpath -m "$PWD/builds/release-core")
+          HEXU_ESBUILD_API_PATH="$prepared/esbuild-api.cjs" \
+            make porffor-package PORFFOR_PREPARED_CORE="$prepared" PACKAGE_LEVEL=8
           (cd dist && sha256sum -c hexu-server-windows-x64.exe.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -279,7 +309,7 @@ jobs:
       - *save_plugin_cache
 
   macos:
-    needs: [sources, plugins-macos]
+    needs: [sources, plugins-macos-arm64, plugins-macos-x64]
     if: ${{ !cancelled() && inputs.linux_only != true && needs.sources.result == 'success' }}
     permissions:
       contents: read
@@ -322,39 +352,18 @@ jobs:
         shell: bash
         run: |
           root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          {
-            printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root"
-            printf 'HEXU_PLUGIN_CACHE_PREVIOUS=%s/previous\n' "$root"
-          } >> "$GITHUB_ENV"
-      - name: Find the previous release plugin cache
-        id: plugin-cache
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CACHE_ARTIFACT: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-        run: |
-          node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
-      - name: Restore the previous release plugin cache
-        if: steps.plugin-cache.outputs.run-id != ''
-        continue-on-error: true
+          printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root" >> "$GITHUB_ENV"
+      - name: Download plugin shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ env.HEXU_PLUGIN_CACHE_PREVIOUS }}
-          run-id: ${{ steps.plugin-cache.outputs.run-id }}
-          github-token: ${{ github.token }}
-      - name: Download server plugin shards
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: hexu-plugin-shard-${{ matrix.host }}-*
+          pattern: hexu-plugin-shard-${{ matrix.host }}-${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.generation || needs.plugins-macos-x64.outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify and merge server plugin cache records
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" 2
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.count || needs.plugins-macos-x64.outputs.count }}"
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
-          HEXU_SERVER_PLUGIN_CACHE_ONLY: "1"
+          HEXU_PLUGIN_CACHE_ONLY: "1"
           # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
           GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
@@ -374,15 +383,10 @@ jobs:
           if-no-files-found: error
       - *save_plugin_cache
 
-  check:
-    name: Install and start hexu-server (${{ matrix.label }})
-    needs: [linux, windows]
-    if: ${{ !cancelled() && needs.linux.result == 'success' && (inputs.linux_only || needs.windows.result == 'success') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(inputs.linux_only && '[{"label":"Linux x64","runner":"ubuntu-24.04","host":"linux-x64","exe":""}]' || '[{"label":"Linux x64","runner":"ubuntu-24.04","host":"linux-x64","exe":""},{"label":"Windows x64","runner":"windows-2025","host":"windows-x64","exe":".exe"}]') }}
-    runs-on: ${{ matrix.runner }}
+  check-linux:
+    name: Install and start hexu-server (Linux x64)
+    needs: linux
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -396,13 +400,43 @@ jobs:
           node-version: '24.22.3'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hexu-server-release-required-${{ matrix.host }}
+          name: hexu-server-release-required-linux-x64
           path: release
       - name: Install the server and start every plugin
         env:
           GH_TOKEN: ${{ github.token }}
-          CLI: hexu-${{ matrix.host }}${{ matrix.exe }}
-          SERVER: hexu-server-${{ matrix.host }}${{ matrix.exe }}
+          CLI: hexu-linux-x64
+          SERVER: hexu-server-linux-x64
+        run: |
+          gh release download --repo maci0/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
+          (cd cli && sha256sum --check "$CLI.sha256")
+          chmod +x "cli/$CLI" "release/$SERVER"
+          node scripts/check-release.ts "cli/$CLI" "release/$SERVER"
+
+  check-windows:
+    name: Install and start hexu-server (Windows x64)
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hexu-server-release-required-windows-x64
+          path: release
+      - name: Install the server and start every plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI: hexu-windows-x64.exe
+          SERVER: hexu-server-windows-x64.exe
         run: |
           gh release download --repo maci0/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
           (cd cli && sha256sum --check "$CLI.sha256")
@@ -412,7 +446,7 @@ jobs:
   publish:
     name: Publish hexu-server GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux, windows, check]
+    needs: [linux, windows, check-linux, check-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

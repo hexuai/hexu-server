@@ -1,0 +1,111 @@
+name: Build native release components
+
+on:
+  workflow_call:
+    inputs:
+      host:
+        type: string
+        required: true
+      runners:
+        type: string
+        required: true
+      paseo:
+        type: string
+        required: true
+      transcribe:
+        type: string
+        required: true
+      cache_run:
+        type: string
+        default: ''
+
+jobs:
+  build:
+    name: Build ${{ inputs.host }} core (${{ matrix.part }})
+    runs-on: ${{ fromJSON(inputs.runners) }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cli, worker, sidecars, runtime]
+    env:
+      PART: ${{ matrix.part }}
+      RELEASE_HOST: ${{ inputs.host }}
+      TRANSCRIBE_TAG: ${{ inputs.transcribe }}
+      NODE_OPTIONS: --max-old-space-size=6144
+      HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: hexuai/hexu-paseo
+          ref: ${{ inputs.paseo }}
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: ./.github/actions/release-build-tools
+      - name: Identify compatible core builds
+        id: core-key
+        env:
+          PASEO_COMMIT: ${{ inputs.paseo }}
+          RELEASE_INPUTS: ${{ hashFiles('Makefile', 'porffor/**', 'porffor-revision', 'deps/**', 'scripts/stage-gateway.ts', 'scripts/static-libs.sh', 'scripts/zig-cc.sh', 'scripts/transcribe-release.ts', 'scripts/stage-release-esbuild.ts', 'scripts/stage-windows-plugin-runtime.ts') }}
+        run: |
+          key=$({
+            printf '%s\n' "$PASEO_COMMIT" "$RELEASE_INPUTS" "$TRANSCRIBE_TAG"
+            node --version
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              clang --version
+              pacman -Q mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-libuv \
+                mingw-w64-clang-x86_64-openssl mingw-w64-clang-x86_64-brotli \
+                mingw-w64-clang-x86_64-zstd mingw-w64-clang-x86_64-zlib mingw-w64-clang-x86_64-sqlite3
+            else
+              zig version
+              cc --version
+              ld --version
+              getconf GNU_LIBC_VERSION
+            fi
+          } | sha256sum | cut -d' ' -f1)
+          printf 'name=hexu-core-%s-%s-%s\n' "$RELEASE_HOST" "$PART" "$key" >> "$GITHUB_OUTPUT"
+      - name: Look up the previous compatible core build
+        id: prior-core
+        if: inputs.cache_run == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_ARTIFACT: ${{ steps.core-key.outputs.name }}
+        run: node scripts/find-release-plugin-cache.ts "$CORE_ARTIFACT"
+      - name: Restore the previous compatible core build
+        if: inputs.cache_run != '' || steps.prior-core.outputs.run-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ steps.core-key.outputs.name }}
+          path: core-artifact
+          run-id: ${{ inputs.cache_run || steps.prior-core.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Build and archive the core component
+        run: |
+          if (cd core-artifact && sha256sum -c "$PART.tar.zst.sha256"); then
+            exit 0
+          fi
+          make porffor-deps
+          make "release-core-$PART"
+          mkdir -p core-artifact
+          tar -C builds/release-core -cf - . | zstd -q -f -3 -T2 -o "core-artifact/$PART.tar.zst"
+          (cd core-artifact && sha256sum "$PART.tar.zst" > "$PART.tar.zst.sha256")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.core-key.outputs.name }}
+          path: core-artifact/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+          compression-level: 0
