@@ -131,6 +131,7 @@ trap '/bin/cat replacement > "$HEXU_GATEWAY_PORT_FILE"; echo reload > reloaded' 
 trap 'echo stopped > stopped; exit 0' TERM
 echo $$ > supervisor
 echo "$PRIVATE" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_SERVER_RELEASE_TAG" > release-tag
 echo "$HEXU_GATEWAY_LISTEN" > public
 while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
 "#,
@@ -139,10 +140,15 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
             .args(["daemon", "run", "--home"])
             .arg(dir)
             .env("PRIVATE", private.port().to_string())
+            .env("HEXU_SERVER_RELEASE_TAG", "not-the-build-tag")
             .spawn()
             .unwrap();
         let public = read(&dir.join("public")).await.parse().unwrap();
         assert_ne!(private, public);
+        assert_eq!(
+            read(&dir.join("release-tag")).await,
+            option_env!("HEXU_SERVER_RELEASE_TAG").unwrap_or_default()
+        );
         Self {
             child,
             home,

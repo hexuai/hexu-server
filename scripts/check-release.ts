@@ -25,6 +25,7 @@ const home = join(homedir(), ".paseo");
 if (existsSync(home)) throw new Error(`${home} exists. Run this as a user without one.`);
 
 const env = { ...process.env, PASEO_RELAY_ENABLED: "false" };
+const expectedTag = process.env.HEXU_SERVER_RELEASE_TAG;
 // The daemon outlives `start`, so it must not hold a pipe this script waits for.
 function run(program: string, ...args: string[]): void {
   console.log(`> ${args.join(" ")}`);
@@ -60,6 +61,9 @@ async function callPlugin(pluginId: string, method: string): Promise<Record<stri
       if (typeof event.data !== "string") continue;
       const { message } = JSON.parse(event.data);
       if (message?.type === "status" && message.payload.status === "server_info") {
+        if (expectedTag && message.payload.hexuTag !== expectedTag) {
+          throw new Error(`Expected the running server to report ${expectedTag}, got ${message.payload.hexuTag ?? "no release tag"}`);
+        }
         const request = { type: "plugin.rpc.invoke.request", requestId, pluginId, method, input: {} };
         ws.send(JSON.stringify({ type: "session", message: request }));
       } else if (message?.payload?.requestId === requestId) {

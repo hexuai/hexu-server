@@ -9,10 +9,12 @@ mod listener_config;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use backend::paseo::{Launch, PaseoBackend};
+
+const RELEASE_TAG: Option<&str> = option_env!("HEXU_SERVER_RELEASE_TAG");
 
 fn main() {
     crash::install();
@@ -27,7 +29,25 @@ fn main() {
 
 fn run() -> io::Result<i32> {
     let exe = real_path(env::current_exe()?);
-    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let mut command_line = env::args_os();
+    let invoked_as = command_line.next().unwrap_or_default();
+    let args = command_line.collect::<Vec<_>>();
+    if let [flag] = args.as_slice()
+        && (flag == "--version" || flag == "-V")
+        && Path::new(&invoked_as).file_stem().is_none_or(|name| name != "paseo")
+        && let Some(tag) = RELEASE_TAG.filter(|tag| !tag.is_empty())
+    {
+        // Installers use this command to check that the bundled backend can run.
+        let status = Command::new(sibling(&exe, "hexu-paseo"))
+            .arg("--version")
+            .stdout(Stdio::null())
+            .status()?;
+        if status.success() {
+            println!("{tag}");
+        }
+        return Ok(status.code().unwrap_or(1));
+    }
+
     let options = match args.as_slice() {
         [daemon, run, rest @ ..] if daemon == "daemon" && run == "run" => Some(rest),
         [serve, rest @ ..] if serve == "serve" => Some(rest),

@@ -22,6 +22,7 @@ on:
         type: string
 
 env:
+  HEXU_SERVER_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
   # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
   # a commit of hexuai/hexu-paseo 0.23.3-hexu, one of hexuai/hexu main, and a transcribe.cpp release.
   HEXU_PASEO_COMMIT: 782eb70faaf7a7afb5bfd1d6c112888783360f38
@@ -219,6 +220,9 @@ jobs:
           HEXU_ESBUILD_API_PATH="$PWD/builds/release-core/esbuild-api.cjs" \
             make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core" PACKAGE_LEVEL=8
           (cd dist && sha256sum -c hexu-server-linux-x64.sha256)
+          if [[ -n "$HEXU_SERVER_RELEASE_TAG" ]]; then
+            test "$("dist/hexu-server-linux-x64" --version | tr -d '\r')" = "$HEXU_SERVER_RELEASE_TAG"
+          fi
           HEXU_RELEASE_BINARY=dist/hexu-server-linux-x64 node --test scripts/prebuilt-release.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -312,6 +316,9 @@ jobs:
           HEXU_ESBUILD_API_PATH="$prepared/esbuild-api.cjs" \
             make porffor-package PORFFOR_PREPARED_CORE="$prepared" PACKAGE_LEVEL=8
           (cd dist && sha256sum -c hexu-server-windows-x64.exe.sha256)
+          if [[ -n "$HEXU_SERVER_RELEASE_TAG" ]]; then
+            test "$("dist/hexu-server-windows-x64.exe" --version | tr -d '\r')" = "$HEXU_SERVER_RELEASE_TAG"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hexu-server-release-required-windows-x64
@@ -405,6 +412,9 @@ jobs:
           HEXU_ESBUILD_API_PATH="$PWD/builds/release-core/esbuild-api.cjs" \
             make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core" PACKAGE_LEVEL=8
           (cd dist && shasum -a 256 -c "hexu-server-${{ matrix.host }}.sha256")
+          if [[ -n "$HEXU_SERVER_RELEASE_TAG" ]]; then
+            test "$("dist/hexu-server-${{ matrix.host }}" --version | tr -d '\r')" = "$HEXU_SERVER_RELEASE_TAG"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hexu-server-release-optional-${{ matrix.host }}
