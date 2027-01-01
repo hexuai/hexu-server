@@ -34,6 +34,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
+      - name: Test release plugin shard merging
+        run: node --test scripts/merge-plugin-shard-caches.test.ts
       - name: Install Rust and Zig
         env:
           ZIG_BUILD: zig-x86_64-linux-0.17.1

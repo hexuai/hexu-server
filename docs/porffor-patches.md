@@ -1,6 +1,6 @@
 # Porffor patches reference
 
-Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../porffor/patches) (23), [patches/porffor-node-modules](../porffor/node-modules-patches) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
+Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../porffor/patches) (24), [patches/porffor-node-modules](../porffor/node-modules-patches) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
 
 ## Upstream PR rules (`CanadaHonk/porffor`)
 
@@ -37,6 +37,7 @@ Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/hexuai/hexu/blo
 [40](#40-gc-mark-builtin-object-roots-as-objects) (GC roots; Ready; `make porffor-gc-root-type-check`),
 [41](#41-gc-check-block-kind-and-extent-before-tracing) (GC tracing; Ready; `make porffor-gc-root-type-check`),
 [42](#42-codegen-keep-loop-captures-with-their-function) (Codegen; Ready; `make porffor-loop-closure-check`),
+[43](#43-retry-the-ada-download) (native dependency download; `make porffor-compiler`),
 [bcryptjs-cipher](#bcryptjs-cipher-dependency-patch) (`bcryptjs`; Downstream; `make porffor-bcrypt-check`).
 
 ## Compiler and runtime patches (`patches/porffor/`)
@@ -184,6 +185,10 @@ Upstream: Ready; propose after `40`.
 ## Dependency patches (`patches/porffor-node-modules/`)
 
 Applied to `paseo/node_modules/` by `make patches` after `make porffor-deps`.
+
+### `43`: Retry the Ada download
+
+[43](../porffor/patches/43-compiler-retry-ada-download.patch) gives the Ada source download bounded retries for transient failures, including DNS errors. It verifies the pinned release archive's SHA-256 before extraction.
 
 ### `bcryptjs-cipher` (dependency patch)
 

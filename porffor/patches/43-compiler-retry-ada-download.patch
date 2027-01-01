@@ -1,0 +1,26 @@
+diff --git a/compiler/ada.js b/compiler/ada.js
+--- a/compiler/ada.js
++++ b/compiler/ada.js
+@@ -1,4 +1,5 @@
+ import fs from 'node:fs';
++import { createHash } from 'node:crypto';
+ import path from 'node:path';
+ import { execFileSync } from 'node:child_process';
+ import { hashId } from './modules.js';
+@@ -9,5 +10,14 @@
+ // ada's single-file release (ada.cpp, ada.h, ada_c.h), fetched once into the cache
+ const ensureAda = () => cachedDep(`ada-${ADA_VERSION}`, [ 'ada.cpp' ], dir => {
+-  execFileSync('curl', [ '-fsSL', '-o', 'singleheader.zip', `https://github.com/ada-url/ada/releases/download/v${ADA_VERSION}/singleheader.zip` ], { cwd: dir, stdio: 'pipe' });
+-  execFileSync('unzip', [ '-q', 'singleheader.zip' ], { cwd: dir, stdio: 'pipe' });
++  const archive = 'singleheader.zip';
++  execFileSync('curl', [
++    '-fsSL', '--retry', '5', '--retry-all-errors', '--connect-timeout', '15',
++    '--max-time', '60', '--retry-max-time', '120', '-o', archive,
++    `https://github.com/ada-url/ada/releases/download/v${ADA_VERSION}/${archive}`
++  ], { cwd: dir, stdio: 'pipe' });
++  const digest = createHash('sha256').update(fs.readFileSync(path.join(dir, archive))).digest('hex');
++  if (digest !== 'd7fa5aea7b3805c91111231d1aaaeefc39ae20562a9f599e13c22471ee576b9f') {
++    throw new Error(`Unexpected Ada ${ADA_VERSION} archive digest: ${digest}`);
++  }
++  execFileSync('unzip', [ '-q', archive ], { cwd: dir, stdio: 'pipe' });
+ });
