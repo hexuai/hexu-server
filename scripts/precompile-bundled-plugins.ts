@@ -469,7 +469,7 @@ function pluginCache(release: string, target: PluginBuildTarget, revision: strin
     const versionOf = (program: string, args = ["--version"]) =>
       execFileSync(program, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     const compiler = target.os === "linux"
-      ? versionOf(process.env.ZIG || "zig")
+      ? versionOf(process.env.ZIG || "zig", ["version"])
       : versionOf(process.env.CC || "clang");
     const platformInputs = target.os === "windows"
       ? versionOf("pkg-config", ["--modversion", "libuv", "openssl", "libzstd", "libbrotlienc", "libbrotlidec", "zlib", "sqlite3"])
