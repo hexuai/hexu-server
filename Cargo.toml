@@ -22,6 +22,7 @@ path = "src/wasm.rs"
 
 [dependencies]
 base64 = "0.23.1"
+hexu-origin = { git = "https://github.com/hexuai/hexu-core.git", rev = "256e826a25cae51134a82a5b9027209f3b39a22b" }
 wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 serde_json = "1"
 tempfile = "3"

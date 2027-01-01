@@ -129,10 +129,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "hexu-origin"
+version = "0.1.0"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=256e826a25cae51134a82a5b9027209f3b39a22b#256e826a25cae51134a82a5b9027209f3b39a22b"
+dependencies = [
+ "url",
+]
+
+[[package]]
 name = "hexu-server"
 version = "0.23.0"
 dependencies = [
  "base64",
+ "hexu-origin",
  "rustix",
  "serde_json",
  "tempfile",

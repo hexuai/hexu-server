@@ -517,6 +517,33 @@ async fn benchmark() {
 }
 
 #[tokio::test]
+async fn public_url_is_normalized_without_changing_the_listener() {
+    let home = tempfile::tempdir().unwrap();
+    script(
+        &home.path().join("hexu-paseo-daemon"),
+        r#"echo "$HEXU_GATEWAY_LISTEN""#,
+    );
+    let output = command(home.path())
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("HEXU_GATEWAY_PUBLIC_URL", "https://DAEMON.example.com:443")
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("configured public URL https://daemon.example.com/")
+    );
+    let bound: SocketAddr = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(bound.ip().is_loopback());
+    assert_ne!(bound.port(), 0);
+}
+
+#[tokio::test]
 async fn rejects_invalid_public_url_before_launching_backend() {
     let home = tempfile::tempdir().unwrap();
     let output = command(home.path())
@@ -526,7 +553,10 @@ async fn rejects_invalid_public_url_before_launching_backend() {
         .await
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("HEXU_GATEWAY_PUBLIC_URL"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("HEXU_GATEWAY_PUBLIC_URL must be an HTTPS origin or a loopback HTTP origin")
+    );
 }
 
 #[tokio::test]

@@ -43,6 +43,7 @@ gust cargo test --locked -j 64 --release -p hexu-server --test gateway benchmark
 | Path | Responsibility |
 | --- | --- |
 | `src/server.rs` | Unpacked `hexu-server` entry point for `daemon run`, `serve`, and CLI dispatch |
+| `src/listener_config.rs` | Read the public URL and bind address. The pinned [hexu-origin crate](https://github.com/hexuai/hexu-core/tree/256e826a25cae51134a82a5b9027209f3b39a22b/crates/hexu-origin) validates and normalizes the URL |
 | `src/gateway.rs` | Tokio listener, forwarding, and shutdown handling |
 | `src/backend/mod.rs` | `Backend` lifecycle contract |
 | `src/backend/paseo.rs` | `PaseoBackend`, sibling supervisor, and worker endpoint |
