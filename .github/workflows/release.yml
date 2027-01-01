@@ -361,6 +361,16 @@ jobs:
       - name: Verify and merge server plugin cache records
         shell: bash
         run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.count || needs.plugins-macos-x64.outputs.count }}"
+      - uses: ./.github/actions/release-core
+        with:
+          paseo: ${{ needs.sources.outputs.paseo }}
+          cache_run: ${{ inputs.cache_run || '' }}
+        env:
+          PART: all
+          RELEASE_HOST: ${{ matrix.host }}
+          GITHUB_TOKEN: ${{ github.token }}
+          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+          NODE_OPTIONS: --max-old-space-size=6144
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
           HEXU_PLUGIN_CACHE_ONLY: "1"
@@ -371,8 +381,8 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           cargo test --locked
-          make porffor-deps
-          make dist
+          HEXU_ESBUILD_API_PATH="$PWD/builds/release-core/esbuild-api.cjs" \
+            make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core" PACKAGE_LEVEL=8
           (cd dist && shasum -a 256 -c "hexu-server-${{ matrix.host }}.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
