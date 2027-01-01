@@ -14,7 +14,7 @@ index 37bc1a2..797726c 100644
 @@ -400,25 +400,6 @@ const getPerIterationClosureCaptureNames = func => {
    return func.perIterationClosureCaptureNames = out;
  };
- 
+
 -const getClosureSnapshotCaptureNames = func => {
 -  if (!func) return [];
 -  if (func.closureSnapshotCaptureNames) return func.closureSnapshotCaptureNames;
@@ -49,7 +49,7 @@ index 37bc1a2..797726c 100644
 @@ -495,10 +476,10 @@ const makeClosureEnv = (scope, parent, count, values = null) => {
    return valOf(pointer, TYPES.__porffor_closureenv);
  };
- 
+
 -// per-iteration captures get a snapshot env chained to the parent
 +// Snapshot only this function's loop bindings. Captured function values own their snapshots.
  const closureEnvFor = (scope, func) => {
@@ -57,7 +57,7 @@ index 37bc1a2..797726c 100644
 -  const snap = getClosureSnapshotCaptureNames(func);
 +  const snap = getPerIterationClosureCaptureNames(func);
    if (snap.length === 0) return env;
- 
+
    const parent = reuse(scope, env);
 @@ -2250,7 +2231,7 @@ const generateCall = (scope, decl) => {
    if (decl.callee.type === 'FunctionExpression' || decl.callee.type === 'ArrowFunctionExpression') {
@@ -66,7 +66,7 @@ index 37bc1a2..797726c 100644
 -    if (getClosureSnapshotCaptureNames(iifeFunc).length > 0) iifeEnv = closureEnvFor(scope, iifeFunc);
 +    if (getPerIterationClosureCaptureNames(iifeFunc).length > 0) iifeEnv = closureEnvFor(scope, iifeFunc);
    }
- 
+
    if (name?.startsWith('__Porffor_IR_')) {
 @@ -2550,7 +2531,7 @@ const generateCall = (scope, decl) => {
      } else if (!func && !isLocal && !closureBacked && name) {
