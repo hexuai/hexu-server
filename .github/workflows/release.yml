@@ -106,7 +106,8 @@ jobs:
   windows:
     name: Build and verify hexu-server (Windows x64)
     runs-on: windows-2025
-    timeout-minutes: 90
+    # Compiling the bundled plugins takes up to an hour of it.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -185,7 +186,8 @@ jobs:
   macos:
     name: Build and verify hexu-server (macOS ${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # Compiling the bundled plugins takes up to an hour of it.
+    timeout-minutes: 150
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -219,7 +221,10 @@ jobs:
           node-version: '24.22.3'
       - name: Install native dependencies and Rust
         run: |
-          brew install libuv openssl@3 brotli zstd pkg-config
+          # Only what is missing: Intel runners rebuild a long chain of formulae from source to upgrade.
+          for formula in libuv openssl@3 brotli zstd pkgconf; do
+            brew list --versions "$formula" >/dev/null || brew install "$formula"
+          done
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           mkdir -p "$RUNNER_TEMP/pkgconfig"

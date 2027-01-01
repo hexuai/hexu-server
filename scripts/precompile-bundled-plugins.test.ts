@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -229,4 +229,36 @@ test("bundles server plugins with the daemon's esbuild, not the one at the repos
     if (previous === undefined) delete process.env.HEXU_PASEO_DIR;
     else process.env.HEXU_PASEO_DIR = previous;
   }
+});
+
+// Linux has a second file system to stand in for the other drive of a Windows runner.
+const otherDrive = "/dev/shm";
+const withOtherDrive = test.skipIf(
+  !existsSync(otherDrive) || statSync(otherDrive).dev === statSync(tmpdir()).dev,
+);
+withOtherDrive("stores a compiled server plugin when the temporary folder is on another drive", async () => {
+  const release = fixture();
+  const runtime = join(release, "plugin-runtime");
+  mkdirSync(join(runtime, "porffor-deps"), { recursive: true });
+  mkdirSync(join(runtime, "sdk/node_modules"), { recursive: true });
+  writeFileSync(join(runtime, "revision"), "rev");
+  mkdirSync(join(release, "plugins/demo"), { recursive: true });
+  writeFileSync(join(release, "plugins/demo/index.server.ts"), "");
+  const compiler = join(release, "compiler.mjs");
+  writeFileSync(
+    compiler,
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv.at(-1), "compiled");\n`,
+  );
+  const previous = { PORF_ENTRY: process.env.PORF_ENTRY, TMPDIR: process.env.TMPDIR };
+  Object.assign(process.env, { PORF_ENTRY: compiler, TMPDIR: otherDrive });
+  try {
+    await precompileBundledServerPlugins(release, { bundleServer: async () => "bundle" });
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  const output = join(runtime, "prebuilt", nativeServerExecutableName("rev", "bundle"));
+  expect(readFileSync(output, "utf8")).toBe("compiled");
 });
