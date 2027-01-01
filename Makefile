@@ -125,7 +125,7 @@ host: porffor-cli
 daemon: porffor-supervisor porffor-worker
 
 $(PASEO)/package.json:
-	@echo "Missing hexu-paseo checkout at $(PASEO). Clone maci0/hexu-paseo beside hexu-server or set HEXU_PASEO_DIR." >&2
+	@echo "Missing hexu-paseo checkout at $(PASEO). Clone hexuai/hexu-paseo beside hexu-server or set HEXU_PASEO_DIR." >&2
 	@exit 1
 
 define apply_node_mod_patches

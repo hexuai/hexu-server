@@ -23,7 +23,7 @@ flowchart LR
 - **Forwarding.** Tokio copies bytes in both directions with `TCP_NODELAY` on both TCP streams and one 64 KiB copy buffer per direction. HTTP and WebSocket use the same forwarding path. The gateway adds no protocol framing or extra application-level buffering.
 - **Process lifecycle.** `PaseoBackend` launches the sibling `hexu-paseo-daemon` supervisor. The gateway handles Unix `SIGTERM` and `SIGINT` as graceful shutdown requests and sends `SIGHUP` to the backend for reload. Non-daemon commands run through the sibling `hexu-paseo` CLI.
 - **Client compatibility.** `hexu-paseo` retains pairing, admission, the `relay.paseo.sh` connection, and Paseo E2E handshake and encryption using `daemon-keypair.json`. Forwarding preserves the existing wire protocol and pairing for `hexu-ui` and upstream Paseo UI.
-- **Recording.** The [Parquet plugin](https://github.com/maci0/hexu/tree/main/plugins/parquet) subscribes to backend events when enabled. It is disabled by default. The Rust [`hexu-parquet` writer](https://github.com/maci0/hexu/tree/main/plugins/parquet/writer) reads backend-agnostic NDJSON on stdin.
+- **Recording.** The [Parquet plugin](https://github.com/hexuai/hexu/tree/main/plugins/parquet) subscribes to backend events when enabled. It is disabled by default. The Rust [`hexu-parquet` writer](https://github.com/hexuai/hexu/tree/main/plugins/parquet/writer) reads backend-agnostic NDJSON on stdin.
 
 The gateway waits for the private worker's `/api/health` response before accepting clients. The supervisor publishes the gateway PID and client-facing listener in `paseo.pid` for existing discovery tools. The worker atomically publishes its private port in the gateway's temporary directory on each start. Reload can replace the worker and its private port while the gateway keeps the client-facing listener bound.
 
@@ -58,7 +58,7 @@ Upstream interop markers (`--paseo-terminal-worker` and `paseo-terminal-worker-r
 
 Linux releases compile the Paseo programs against musl using Zig. The build verifies the static library sources against [the checksum manifest](../deps/static/sources.sha256). [Porffor patch 32](porffor-patches.md) routes native calls through [program](../deps/static/programs.c) and [speech](../deps/static/speech.c) symbol tables, including the PTY and Sherpa libraries. The transcription executable links dynamically against glibc 2.28 or later so it can load system GPU drivers.
 
-See the [Hexu project architecture](https://github.com/maci0/hexu/blob/main/docs/architecture.md) for repository ownership and the [development guide](development.md) for local builds.
+See the [Hexu project architecture](https://github.com/hexuai/hexu/blob/main/docs/architecture.md) for repository ownership and the [development guide](development.md) for local builds.
 
 ## Planned v1.1+ gateway services
 
@@ -80,7 +80,7 @@ flowchart LR
 
 The event bus will route decrypted frames and events across backends. The built-in, opt-in Parquet sink will reuse the Rust writer so each backend can record through the same path without a manual `cargo install` or a TypeScript plugin build. Moving native plugins and Hexu services into the gateway will reduce the maintenance diff in the Paseo fork.
 
-See the [platform roadmap](https://github.com/maci0/hexu/blob/main/docs/roadmap.md) for the release sequence.
+See the [platform roadmap](https://github.com/hexuai/hexu/blob/main/docs/roadmap.md) for the release sequence.
 
 ### Listener configuration and projection interface
 

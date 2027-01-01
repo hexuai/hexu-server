@@ -438,7 +438,7 @@ jobs:
           CLI: hexu-windows-x64.exe
           SERVER: hexu-server-windows-x64.exe
         run: |
-          gh release download --repo maci0/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
+          gh release download --repo hexuai/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
           (cd cli && sha256sum --check "$CLI.sha256")
           chmod +x "cli/$CLI" "release/$SERVER"
           node scripts/check-release.ts "cli/$CLI" "release/$SERVER"
