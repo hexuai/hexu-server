@@ -250,10 +250,46 @@ jobs:
             dist/hexu-server-${{ matrix.host }}.sha256
           if-no-files-found: error
 
+  check:
+    name: Install and start hexu-server (${{ matrix.label }})
+    needs: [linux, windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: Linux x64, runner: ubuntu-24.04, host: linux-x64, exe: "" }
+          - { label: Windows x64, runner: windows-2025, host: windows-x64, exe: .exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hexu-server-release-required-${{ matrix.host }}
+          path: release
+      - name: Install the server and start every plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI: hexu-${{ matrix.host }}${{ matrix.exe }}
+          SERVER: hexu-server-${{ matrix.host }}${{ matrix.exe }}
+        run: |
+          gh release download --repo maci0/hexu-cli --pattern "$CLI" --pattern "$CLI.sha256" --dir cli
+          (cd cli && sha256sum --check "$CLI.sha256")
+          chmod +x "cli/$CLI" "release/$SERVER"
+          node scripts/check-release.ts "cli/$CLI" "release/$SERVER"
+
   publish:
     name: Publish hexu-server GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux, windows]
+    needs: [linux, windows, check]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
