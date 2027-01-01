@@ -1973,7 +1973,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input", type=Path, help="Saved compare benchmark JSON (e.g. compare-tp3-tp7-node.json)")
-    p.add_argument("--porf-bin", type=Path, help="Target Porffor Paseo binary (e.g. ~/.local-tp7/bin/hexud)")
+    p.add_argument("--porf-bin", type=Path, help="Target Porffor backend binary (e.g. dist/hexu-server-linux-x64)")
     p.add_argument("--baseline-bin", type=Path, help="Optional baseline Paseo binary (defaults from compare JSON)")
     p.add_argument("--node-paseo-bin", type=Path, help="Optional Node Paseo binary (defaults from compare JSON)")
     p.add_argument("--node-bin", type=Path, help="Node 24 binary for JS microbenchmarks and HTTP driver")
