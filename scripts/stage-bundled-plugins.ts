@@ -38,6 +38,22 @@ function normalizeBundledPluginId(rawId: string): string {
   return rawId.startsWith("paseo-") ? rawId.slice("paseo-".length) : rawId;
 }
 
+function stageManagerSqlite(outDir: string): void {
+  const statsPath = join(outDir, "server", "statistics.ts");
+  if (!existsSync(statsPath)) return;
+  let source = readFileSync(statsPath, "utf8");
+  const bunImport = 'import { Database } from "bun:sqlite";';
+  if (!source.includes(bunImport)) return;
+  source = source
+    .replace(bunImport, 'import { DatabaseSync as Database } from "node:sqlite";')
+    .replace(
+      "new Database(dbPath, { readonly: true, create: false })",
+      "new Database(dbPath, { readOnly: true })",
+    )
+    .replaceAll("db.query(", "db.prepare(");
+  writeFileSync(statsPath, source);
+}
+
 function stageYoloPaths(outDir: string): void {
   const storePath = join(outDir, "server", "store.ts");
   if (!existsSync(storePath)) return;
@@ -168,6 +184,7 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       }
     }
 
+    if (id === "manager") stageManagerSqlite(outDir);
     if (id === "subscriptions") stageSubscriptionImport(outDir);
     if (id === "yolo") stageYoloPaths(outDir);
     staged.push(id);

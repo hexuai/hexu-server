@@ -1,9 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { precompileBundledPlugins, sourceHash } from "./precompile-bundled-plugins.ts";
+import {
+  clientLibraryName,
+  findClientEntry,
+  nativeServerExecutableName,
+  precompileBundledPlugins,
+  precompileBundledServerPlugins,
+  resolvePluginTarget,
+  sourceHash,
+} from "./precompile-bundled-plugins.ts";
 import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
 
 const roots: string[] = [];
@@ -36,33 +44,164 @@ test("source digest matches hexu-ui and covers nested edits and manifest version
   expect(sourceHash(dir)).not.toBe(first);
 });
 
-const linux = test.skipIf(process.platform !== "linux" || process.arch !== "x64");
-linux("builds each staged client once with hexu-ui entry precedence and writes its checksum", () => {
-  const release = fixture();
-  for (const id of ["tsx", "ts", "jsx", "js", "server"]) {
-    const dir = join(release, "src", id);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({ id }));
-    writeFileSync(join(dir, "index.server.ts"), "");
-    if (id !== "server") writeFileSync(join(dir, "index.client." + id), id);
-    if (id === "tsx") writeFileSync(join(dir, "index.client.ts"), "lower priority");
-  }
-  stageBundledPlugins(join(release, "src"), join(release, "plugins"));
-  const out = join(release, "aot-plugins");
-  precompileBundledPlugins(release, (entry, library) => writeFileSync(library, readFileSync(entry)));
-  expect(readdirSync(out)).toHaveLength(8);
-  for (const id of ["tsx", "ts", "jsx", "js"]) {
-    const hash = sourceHash(join(release, "plugins", id));
-    const lib = join(out, `${id}.v1-linux-x86_64-${hash}.so`);
-    expect(readFileSync(lib, "utf8")).toBe(id);
-    expect(readFileSync(lib + ".sha256", "utf8").trim()).toBe(createHash("sha256").update(id).digest("hex"));
+test("resolves all supported desktop targets and library extensions", () => {
+  expect(resolvePluginTarget("linux", "x64")).toEqual({
+    os: "linux",
+    arch: "x86_64",
+    ext: "so",
+    exe: "",
+    platform: "linux",
+  });
+  expect(resolvePluginTarget("linux", "arm64")).toEqual({
+    os: "linux",
+    arch: "aarch64",
+    ext: "so",
+    exe: "",
+    platform: "linux",
+  });
+  expect(resolvePluginTarget("win32", "x64")).toEqual({
+    os: "windows",
+    arch: "x86_64",
+    ext: "dll",
+    exe: ".exe",
+    platform: "win32",
+  });
+  expect(resolvePluginTarget("darwin", "arm64")).toEqual({
+    os: "macos",
+    arch: "aarch64",
+    ext: "dylib",
+    exe: "",
+    platform: "darwin",
+  });
+  expect(resolvePluginTarget("darwin", "x64")).toEqual({
+    os: "macos",
+    arch: "x86_64",
+    ext: "dylib",
+    exe: "",
+    platform: "darwin",
+  });
+  expect(() => resolvePluginTarget("freebsd", "x64")).toThrow(/Unsupported platform\/arch/);
+});
+
+test("matches hexu-ui find_client_entry precedence including DSH and headless RPC actions", () => {
+  const dir = fixture();
+  mkdirSync(join(dir, "lib"));
+  writeFileSync(join(dir, "lib/client.js"), "");
+  expect(findClientEntry(dir)).toBeNull();
+
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ dsh: { client: {} }, exports: { "./client": { default: "./lib/client.js" } } }),
+  );
+  expect(findClientEntry(dir)).toBe(join(dir, "lib/client.js"));
+
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ dsh: { client: {} }, exports: { "./client": "../escape.js" } }),
+  );
+  expect(findClientEntry(dir)).toBeNull();
+
+  writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({ managerActions: { run: { rpc: true } } }));
+  expect(findClientEntry(dir)).toBeNull();
+  writeFileSync(join(dir, "index.server.ts"), "");
+  expect(findClientEntry(dir)).toBe(join(dir, "paseo-plugin.json"));
+
+  writeFileSync(join(dir, "index.client.tsx"), "");
+  expect(findClientEntry(dir)).toBe(join(dir, "index.client.tsx"));
+  writeFileSync(join(dir, "index.hexu.tsx"), "");
+  expect(findClientEntry(dir)).toBe(join(dir, "index.hexu.tsx"));
+});
+
+test("builds each staged client once with hexu-ui naming and checksums across Linux, Windows, and macOS", () => {
+  const targets = [
+    resolvePluginTarget("linux", "x64"),
+    resolvePluginTarget("win32", "x64"),
+    resolvePluginTarget("darwin", "arm64"),
+    resolvePluginTarget("darwin", "x64"),
+  ];
+  for (const target of targets) {
+    const release = fixture();
+    for (const id of ["tsx", "ts", "jsx", "js", "server"]) {
+      const dir = join(release, "src", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({ id }));
+      writeFileSync(join(dir, "index.server.ts"), "");
+      if (id !== "server") writeFileSync(join(dir, "index.client." + id), id);
+      if (id === "tsx") writeFileSync(join(dir, "index.client.ts"), "lower priority");
+    }
+    stageBundledPlugins(join(release, "src"), join(release, "plugins"));
+    const out = join(release, "aot-plugins");
+    const built = precompileBundledPlugins(
+      release,
+      (entry, library) => writeFileSync(library, readFileSync(entry)),
+      target,
+    );
+    expect(built).toEqual(["js", "jsx", "ts", "tsx"]);
+    expect(readdirSync(out)).toHaveLength(8);
+    for (const id of ["tsx", "ts", "jsx", "js"]) {
+      const hash = sourceHash(join(release, "plugins", id));
+      const lib = join(out, clientLibraryName(id, hash, target));
+      expect(readFileSync(lib, "utf8")).toBe(id);
+      expect(readFileSync(lib + ".sha256", "utf8").trim()).toBe(
+        createHash("sha256").update(id).digest("hex"),
+      );
+    }
   }
 });
 
-linux("a failed build stops packaging before publishing a checksum", () => {
+test("a failed client build stops packaging before publishing a checksum", () => {
   const release = fixture();
   mkdirSync(join(release, "plugins/demo"), { recursive: true });
   writeFileSync(join(release, "plugins/demo/index.client.tsx"), "");
-  expect(() => precompileBundledPlugins(release, () => { throw new Error("compiler failed"); })).toThrow("compiler failed");
+  expect(() =>
+    precompileBundledPlugins(
+      release,
+      () => {
+        throw new Error("compiler failed");
+      },
+      resolvePluginTarget("linux", "x64"),
+    ),
+  ).toThrow("compiler failed");
   expect(readdirSync(join(release, "aot-plugins"))).toEqual([]);
+});
+
+test("precompiles staged server plugins into plugin-runtime/prebuilt with hexu-paseo cache keys", async () => {
+  for (const [platform, arch] of [
+    ["linux", "x64"],
+    ["win32", "x64"],
+    ["darwin", "arm64"],
+  ] as const) {
+    const release = fixture();
+    const target = resolvePluginTarget(platform, arch);
+    mkdirSync(join(release, "plugin-runtime"), { recursive: true });
+    writeFileSync(join(release, "plugin-runtime", "revision"), "rev-abc123");
+
+    for (const id of ["alpha", "beta", "client-only"]) {
+      const dir = join(release, "plugins", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({ id }));
+      if (id !== "client-only") {
+        writeFileSync(join(dir, "index.server.ts"), `export default "${id}";`);
+      }
+    }
+
+    const built = await precompileBundledServerPlugins(release, {
+      target,
+      bundleServer: async (entry) => `// bundled:${readFileSync(entry, "utf8")}`,
+      compileServer: (bundle, _runtime, _work, output) => {
+        writeFileSync(output, `BIN:${bundle}`);
+      },
+    });
+
+    expect(built).toEqual(["alpha", "beta"]);
+    for (const id of ["alpha", "beta"]) {
+      const expectedBundle = `// bundled:export default "${id}";`;
+      const name = nativeServerExecutableName("rev-abc123", expectedBundle, platform);
+      const outPath = join(release, "plugin-runtime", "prebuilt", name);
+      expect(existsSync(outPath)).toBe(true);
+      expect(readFileSync(outPath, "utf8")).toBe(`BIN:${expectedBundle}`);
+      if (platform === "win32") expect(name.endsWith(".plugin.exe")).toBe(true);
+      else expect(name.endsWith(".plugin")).toBe(true);
+    }
+  }
 });
