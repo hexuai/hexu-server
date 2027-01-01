@@ -4,7 +4,11 @@ mod capability_scope;
 mod gateway;
 mod listener_config;
 
-use std::{env, io, process::Command};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use backend::paseo::{Launch, PaseoBackend};
 
@@ -19,7 +23,7 @@ fn main() {
 }
 
 fn run() -> io::Result<i32> {
-    let exe = env::current_exe()?;
+    let exe = real_path(env::current_exe()?);
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     let options = match args.as_slice() {
         [daemon, run, rest @ ..] if daemon == "daemon" && run == "run" => Some(rest),
@@ -28,7 +32,7 @@ fn run() -> io::Result<i32> {
     };
     let Some(options) = options.filter(|opts| !opts.iter().any(|a| a == "--help" || a == "-h"))
     else {
-        let cli = exe.with_file_name(format!("hexu-paseo{}", env::consts::EXE_SUFFIX));
+        let cli = sibling(&exe, "hexu-paseo");
         return passthrough(Command::new(cli).args(args));
     };
 
@@ -56,6 +60,19 @@ fn run() -> io::Result<i32> {
         .block_on(gateway::run::<PaseoBackend>(listener.bind, launch))
 }
 
+/// macOS reports the path that started the program, which can be a link outside the release folder.
+fn real_path(exe: PathBuf) -> PathBuf {
+    // Windows runs no links here, and its canonical paths have a prefix that some programs reject.
+    if cfg!(windows) {
+        return exe;
+    }
+    fs::canonicalize(&exe).unwrap_or(exe)
+}
+
+fn sibling(exe: &Path, name: &str) -> PathBuf {
+    exe.with_file_name(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
 fn passthrough(cmd: &mut Command) -> io::Result<i32> {
     #[cfg(unix)]
     {
@@ -64,4 +81,32 @@ fn passthrough(cmd: &mut Command) -> io::Result<i32> {
     }
     #[cfg(not(unix))]
     Ok(cmd.status()?.code().unwrap_or(1))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_linked_executable_finds_the_programs_of_its_release() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let release = root.join("opt/hexu/release-1");
+        fs::create_dir_all(&release).unwrap();
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(release.join("hexu-server"), "").unwrap();
+        symlink("release-1", root.join("opt/hexu/current")).unwrap();
+        let link = root.join("bin/hexu-server");
+        symlink(root.join("opt/hexu/current/hexu-server"), &link).unwrap();
+
+        let exe = real_path(link);
+        assert_eq!(sibling(&exe, "hexu-paseo"), release.join("hexu-paseo"));
+        assert_eq!(
+            sibling(&exe, "hexu-paseo-daemon"),
+            release.join("hexu-paseo-daemon")
+        );
+        let gone = root.join("gone/hexu-server");
+        assert_eq!(real_path(gone.clone()), gone);
+    }
 }
