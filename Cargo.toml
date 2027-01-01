@@ -1,20 +1,32 @@
+[workspace]
+members = ["launcher"]
+default-members = [".", "launcher"]
+resolver = "3"
+
 [package]
 name = "hexu-server"
 version = "0.23.0"
 edition = "2024"
-description = "Self-extracting launcher for hexu-server, hexu's native background service"
+description = "Hexu background service gateway"
+autobins = false
+
+[[bin]]
+name = "hexu-server"
+path = "src/server.rs"
 
 [dependencies]
-tar = { version = "0.4", default-features = false }
+serde_json = "1"
 tempfile = "3"
-zstd = { version = "0.13", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "process", "signal", "time", "sync", "macros"] }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [profile.release]
-opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.release.package.hexu-server-launcher]
+opt-level = "z"

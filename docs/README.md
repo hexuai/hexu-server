@@ -2,7 +2,7 @@
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](architecture.md) | Self-extracting launcher design, static FFI linkage, and backend binary layout |
-| [Development](development.md) | Testing with `gust`, building Porffor targets, updating patches, and cutting releases |
-| [Porffor patches reference](porffor-patches.md) | Detailed inventory of all 21 compiler, GC, runtime, and dependency patches |
+| [Architecture](architecture.md) | Tokio gateway, backend lifecycle, and self-extracting release bundle |
+| [Development](development.md) | Locked Rust tests, native backend builds, and release verification |
+| [Porffor patches reference](porffor-patches.md) | Compiler, GC, runtime, and dependency patches |
 | [Agent guidelines](../AGENTS.md) | Repository conventions, locked builds, and release rules |

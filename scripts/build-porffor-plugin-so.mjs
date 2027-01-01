@@ -1,27 +1,69 @@
 #!/usr/bin/env node
 /**
- * Experimental: precompile a real Paseo client plugin (.tsx/.ts/.js) through Porffor
- * into a Linux shared library (.so) that `native/hexu-ui` loads via `dlopen`
- * with zero embedded JS engine.
+ * Precompile a Hexu/Paseo client plugin (.tsx/.ts/.js) through Porffor into a native
+ * shared library (.so on Linux, .dll on Windows, .dylib on macOS) that `hexu-ui` loads
+ * dynamically with zero embedded JS engine.
  *
  * Usage:
- *   node scripts/build-porffor-plugin-so.mjs <plugin entry> <output.so> [--portable]
+ *   node scripts/build-porffor-plugin-so.mjs <plugin entry> <output.{so,dll,dylib}> [--portable] [--target=<os>-<arch>]
  */
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const startedAt = new Date();
-const [, , inputPath, outputPath] = process.argv;
+const cliArgs = process.argv.slice(2);
+const positional = [];
+let portable = false;
+let targetOverride = null;
+for (const arg of cliArgs) {
+  if (arg === "--portable") portable = true;
+  else if (arg.startsWith("--target=")) targetOverride = arg.slice("--target=".length);
+  else positional.push(arg);
+}
+
+const [inputPath, outputPath] = positional;
 if (!inputPath || !outputPath) {
-  console.error("Usage: node scripts/build-porffor-plugin-so.mjs <input.tsx> <output.so> [--portable]");
+  console.error(
+    "Usage: node scripts/build-porffor-plugin-so.mjs <input.tsx> <output.{so,dll,dylib}> [--portable] [--target=<os>-<arch>]",
+  );
   process.exit(1);
 }
 
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(repoRoot, "..", "hexu-paseo"));
+
+function resolveTarget(spec) {
+  if (!spec) {
+    const osName = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "darwin" : "linux";
+    const archName = process.arch === "arm64" ? "arm64" : "x64";
+    return { os: osName, arch: archName };
+  }
+  const normalized = spec.toLowerCase();
+  const map = {
+    "linux-x64": { os: "linux", arch: "x64" },
+    "linux-x86_64": { os: "linux", arch: "x64" },
+    "linux-arm64": { os: "linux", arch: "arm64" },
+    "linux-aarch64": { os: "linux", arch: "arm64" },
+    "windows-x64": { os: "windows", arch: "x64" },
+    "windows-x86_64": { os: "windows", arch: "x64" },
+    "win32-x64": { os: "windows", arch: "x64" },
+    "darwin-arm64": { os: "darwin", arch: "arm64" },
+    "macos-aarch64": { os: "darwin", arch: "arm64" },
+    "macos-arm64": { os: "darwin", arch: "arm64" },
+    "darwin-x64": { os: "darwin", arch: "x64" },
+    "macos-x86_64": { os: "darwin", arch: "x64" },
+    "macos-x64": { os: "darwin", arch: "x64" },
+  };
+  const resolved = map[normalized];
+  if (!resolved) {
+    throw new Error(`Unsupported plugin target: ${spec}`);
+  }
+  return resolved;
+}
 
 function findPorfforEntry() {
   if (process.env.PORF_ENTRY && fs.existsSync(process.env.PORF_ENTRY)) {
@@ -43,20 +85,27 @@ function findPorfforEntry() {
 }
 
 function findEsbuild() {
+  const isWin = process.platform === "win32";
+  const nativePkg = `@esbuild/${process.platform}-${process.arch}`;
+  const nativeSubpath = isWin ? "esbuild.exe" : path.join("bin", "esbuild");
   const candidates = [
-    path.join(paseoDir, "node_modules", ".bin", "esbuild"),
-    path.join(repoRoot, "work", "paseo", "node_modules", ".bin", "esbuild"),
-    "esbuild",
-  ];
+    process.env.ESBUILD_BINARY_PATH,
+    path.join(paseoDir, "node_modules", nativePkg, nativeSubpath),
+    path.join(repoRoot, "work", "paseo", "node_modules", nativePkg, nativeSubpath),
+    path.join(paseoDir, "node_modules", ".bin", isWin ? "esbuild.exe" : "esbuild"),
+    path.join(repoRoot, "work", "paseo", "node_modules", ".bin", isWin ? "esbuild.exe" : "esbuild"),
+    isWin ? "esbuild.exe" : "esbuild",
+  ].filter(Boolean);
   for (const bin of candidates) {
     try {
       execFileSync(bin, ["--version"], { stdio: "ignore" });
       return bin;
     } catch {}
   }
-  throw new Error(`esbuild not found in PATH or ${path.join(paseoDir, "node_modules", ".bin", "esbuild")}`);
+  throw new Error(`esbuild not found in PATH or ${path.join(paseoDir, "node_modules", nativePkg, nativeSubpath)}`);
 }
 
+const target = resolveTarget(targetOverride);
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-porf-so-"));
 
 try {
@@ -198,16 +247,28 @@ try {
   const runJobsSym = runJobsMatch ? runJobsMatch[1] : null;
 
   const wrappedC = path.join(tmpDir, "plugin.c");
+  const patchedPorfC = porfC.replace(
+    "AddVectoredExceptionHandler(1, porf_win_crash);",
+    "(void)porf_win_crash;",
+  );
   const cHeader = `
+#ifdef __linux__
 #define _GNU_SOURCE
+#define __executable_start __ehdr_start
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define main paseo_porf_main
-#define __executable_start __ehdr_start
 `;
   const cFooter = `
 #undef main
+
+#ifdef _WIN32
+#define PASEO_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#define PASEO_PLUGIN_EXPORT __attribute__((visibility("default")))
+#endif
 
 static int paseo_porf_initialized = 0;
 
@@ -375,7 +436,7 @@ ${runJobsSym ? `  // Each error leaves the jobs after it. The next run goes on w
   }` : ""}
 }
 
-__attribute__((visibility("default")))
+PASEO_PLUGIN_EXPORT
 int paseo_plugin_eval(const char* input_json, char** out_ptr, size_t* out_len) {
   if (!out_ptr || !out_len) return -1;
   const char* in_str = input_json ? input_json : "{}";
@@ -414,68 +475,126 @@ ${dirtyFnSym ? `  for (volatile int round = 0; round < 3; round++) {
   return 0;
 }
 
-__attribute__((visibility("default")))
+PASEO_PLUGIN_EXPORT
 void paseo_plugin_free(char* ptr) {
   free(ptr);
 }
 `;
-  fs.writeFileSync(wrappedC, cHeader + porfC + cFooter);
+  fs.writeFileSync(wrappedC, cHeader + patchedPorfC + cFooter);
 
-  // 4. Compile C -> shared library (.so). Optimize for size with dead-section GC and stripped symbols.
+  // 4. Compile C -> shared library (.so / .dll / .dylib). Optimize for size with dead-section GC and stripped symbols.
   // Porffor uses wrapping integer arithmetic. Zig checks signed overflow by default at -O0.
-  const portable = process.argv[4] === "--portable";
-  const cc = portable ? "zig" : process.env.CC || "cc";
   const opt = process.env.PORFFOR_PLUGIN_OPT || "-Oz";
   const absOut = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
-  const linkArgs = [
-    "-Wl,--gc-sections",
-    "-Wl,--hash-style=gnu",
-    "-Wl,--no-undefined",
-    "-Wl,--as-needed",
-    "-lm",
+
+  const needsSsl = /\b(?:X509_|SSL_|EVP_|CRYPTO_|RAND_|BIO_)/.test(porfC);
+  const needsUv = /\buv_/.test(porfC);
+  const commonFlags = [
+    "-fwrapv",
+    "-fno-exceptions",
+    ...(target.os === "windows" ? [] : ["-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]),
+    "-fno-ident",
+    "-g0",
+    "-fvisibility=hidden",
+    "-ffunction-sections",
+    "-fdata-sections",
+    opt,
+    "-w",
   ];
-  if (!portable) {
-    try {
-      execFileSync(cc, ["-fuse-ld=lld", "-Wl,--icf=safe", "-Wl,--version", "-o", "/dev/null"], {
-        stdio: "ignore",
-      });
-      linkArgs.unshift("-fuse-ld=lld", "-Wl,--icf=safe");
-    } catch {}
+
+  let cc;
+  let ccPrefix = [];
+  let targetFlags = [];
+  let linkArgs = [];
+
+  if (target.os === "linux") {
+    const zigArch = target.arch === "arm64" ? "aarch64" : "x86_64";
+    const cross = process.platform !== "linux" || (process.arch === "arm64" ? "arm64" : "x64") !== target.arch;
+    const useZig = portable || cross;
+    cc = useZig ? (process.env.ZIG || "zig") : (process.env.CC || "cc");
+    if (useZig) {
+      ccPrefix = [
+        "cc",
+        "-target",
+        `${zigArch}-linux-gnu.2.28`,
+        "-mcpu=baseline",
+        "-fno-sanitize=all",
+        ...(opt === "-Oz" ? ["-Xclang", "-Oz"] : []),
+      ];
+    }
+    targetFlags = ["-s", "-shared", "-fPIC"];
+    linkArgs = [
+      "-Wl,--gc-sections",
+      "-Wl,--hash-style=gnu",
+      "-Wl,--no-undefined",
+      "-Wl,--as-needed",
+      "-lm",
+    ];
+    if (!useZig) {
+      try {
+        execFileSync(cc, ["-fuse-ld=lld", "-Wl,--icf=safe", "-Wl,--version", "-o", "/dev/null"], {
+          stdio: "ignore",
+        });
+        linkArgs.unshift("-fuse-ld=lld", "-Wl,--icf=safe");
+      } catch {}
+    }
+  } else if (target.os === "windows") {
+    const cross = process.platform !== "win32";
+    if (cross) {
+      cc = process.env.ZIG || "zig";
+      ccPrefix = [
+        "cc",
+        "-target",
+        "x86_64-windows-gnu",
+        "-mcpu=baseline",
+        "-fno-sanitize=all",
+        ...(opt === "-Oz" ? ["-Xclang", "-Oz"] : []),
+      ];
+    } else {
+      cc = process.env.CC || "clang";
+      if (portable) {
+        ccPrefix = ["-march=x86-64", "-mtune=generic"];
+      }
+    }
+    targetFlags = ["-s", "-shared"];
+    linkArgs = [
+      "-Wl,--gc-sections",
+      "-lm",
+      "-lbcrypt",
+      "-lws2_32",
+      "-ladvapi32",
+    ];
+  } else if (target.os === "darwin") {
+    const darwinArch = target.arch === "arm64" ? "arm64" : "x86_64";
+    cc = process.env.CC || "clang";
+    if (portable) {
+      ccPrefix = [
+        "-mmacosx-version-min=13.0",
+        "-arch",
+        darwinArch,
+        ...(target.arch === "x64" ? ["-march=x86-64", "-mtune=generic"] : []),
+      ];
+    }
+    targetFlags = ["-dynamiclib", "-fPIC"];
+    linkArgs = ["-Wl,-dead_strip", "-Wl,-x", "-lm"];
+  } else {
+    throw new Error(`Unsupported target OS: ${target.os}`);
   }
-  if (/\b(?:X509_|SSL_|EVP_|CRYPTO_|RAND_|BIO_)/.test(porfC)) {
+
+  if (needsSsl) {
     linkArgs.push("-lssl", "-lcrypto");
   }
-  if (/\buv_/.test(porfC)) {
+  if (needsUv) {
     linkArgs.push("-luv");
   }
+
   execFileSync(
     cc,
     [
-      ...(portable
-        ? [
-            "cc",
-            "-target",
-            "x86_64-linux-gnu.2.28",
-            "-mcpu=baseline",
-            "-fno-sanitize=all",
-            ...(opt === "-Oz" ? ["-Xclang", "-Oz"] : []),
-          ]
-        : []),
-      "-fwrapv",
-      "-fno-exceptions",
-      "-fno-unwind-tables",
-      "-fno-asynchronous-unwind-tables",
-      "-fno-ident",
-      "-g0",
-      "-s",
-      "-shared",
-      "-fPIC",
-      "-fvisibility=hidden",
-      "-ffunction-sections",
-      "-fdata-sections",
-      opt,
-      "-w",
+      ...ccPrefix,
+      ...commonFlags,
+      ...targetFlags,
       wrappedC,
       ...linkArgs,
       "-o",

@@ -54,8 +54,10 @@ else ifneq ($(filter Windows_NT MINGW% MSYS%,$(UNAME_S)),)
 endif
 EXE ?=
 ROOT_NATIVE := $(if $(EXE),$(shell cygpath -m "$(ROOT)"),$(ROOT))
+PASEO_NATIVE := $(if $(EXE),$(shell cygpath -m "$(PASEO)"),$(PASEO))
 DIST_DIR_NATIVE := $(if $(EXE),$(shell cygpath -m "$(DIST_DIR)"),$(DIST_DIR))
 BUILD_DIR_NATIVE := $(if $(EXE),$(shell cygpath -m "$(BUILD_DIR)"),$(BUILD_DIR))
+PORFFOR_DIR_NATIVE := $(if $(EXE),$(shell cygpath -m "$(PORFFOR_DIR)"),$(PORFFOR_DIR))
 
 ifndef HOST_TARGET
   $(error unsupported host $(UNAME_S)/$(UNAME_M); set HOST_TARGET and HOST_NAME)
@@ -158,15 +160,25 @@ porffor-patches: $(PASEO)/package.json patches
 porffor-build: porffor-compiler porffor-patches
 	$(if $(PASEO_IS_BUILT),,$(MAKE) backend-build)
 
-porffor-cli: porffor-build
+.PHONY: gateway-sources gateway
+gateway-sources: porffor-build
+	$(NODE) "$(ROOT_NATIVE)/scripts/stage-gateway.ts" "$(PASEO_NATIVE)"
+
+gateway:
 	mkdir -p "$(BUILD_DIR)/porffor"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) packages/cli/src/index.ts -o "$(BUILD_DIR)/porffor/hexu-server$(EXE)"
+	CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	  --bin hexu-server --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"
+	cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-server$(EXE)" "$(BUILD_DIR)/porffor/"
+
+porffor-cli: gateway-sources gateway
+	mkdir -p "$(BUILD_DIR)/porffor"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) "$(BUILD_DIR_NATIVE)/gateway/packages/cli/src/index.ts" -o "$(BUILD_DIR)/porffor/hexu-paseo$(EXE)"
 	cd "$(BUILD_DIR)/porffor" && $(if $(EXE),cp hexu-server.exe paseo.exe,ln -sf hexu-server paseo)
 	cp "$(PASEO)/packages/server/package.json" "$(BUILD_DIR)/porffor/"
 
-porffor-supervisor: porffor-build
+porffor-supervisor: gateway-sources
 	mkdir -p "$(BUILD_DIR)/porffor"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_SUPERVISOR_OPT) packages/server/scripts/supervisor-entrypoint.ts -o "$(BUILD_DIR)/porffor/hexu-paseo-daemon$(EXE)"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_SUPERVISOR_OPT) "$(BUILD_DIR_NATIVE)/gateway/packages/server/scripts/supervisor-entrypoint.ts" -o "$(BUILD_DIR)/porffor/hexu-paseo-daemon$(EXE)"
 
 PORFFOR_TERMINAL_ALIASES := "--alias:node-pty=$(ROOT_NATIVE)/porffor/smoke/pty.mjs" \
   "--alias:@xterm/headless=$(BUILD_DIR_NATIVE)/porffor/xterm/headless.js" \
@@ -296,8 +308,8 @@ cp "$(OPENCODE_DIST)/v2/bridge-plugin.bundle.mjs" "$(OPENCODE_DIST)/v2/state.mjs
 cp "$(PASEO)/LICENSE" "$(PASEO)/packages/server/package.json" "$(1)/";
 endef
 
-porffor-worker: porffor-build porffor-terminal-worker porffor-speech-worker
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/server/daemon-worker.ts -o "$(BUILD_DIR)/porffor/hexu-paseo-worker$(EXE)"
+porffor-worker: gateway-sources porffor-terminal-worker porffor-speech-worker
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) "$(BUILD_DIR_NATIVE)/gateway/packages/server/src/server/daemon-worker.ts" -o "$(BUILD_DIR)/porffor/hexu-paseo-worker$(EXE)"
 	@set -eu; $(call copy_porffor_assets,$(BUILD_DIR)/porffor)
 	$(MAKE) porffor-plugin-runtime PASEO_IS_BUILT=1
 	@if [ -n "$(EXE)" ]; then \
@@ -446,10 +458,12 @@ porffor-package: porffor-web-ui
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
 	  if [ -d "$(PLUGINS_DIR)" ]; then \
-	    $(NODE) "$(ROOT)/scripts/stage-bundled-plugins.ts" "$(PLUGINS_DIR)" "$$dest/plugins"; \
-	    $(if $(filter linux-x64,$(HOST_NAME)),PORF_ENTRY="$(PORFFOR_DIR)/runtime/index.js" $(NODE) "$(ROOT)/scripts/precompile-bundled-plugins.ts" "$$dest";) \
+	    dest_native=$$($(if $(EXE),cygpath -m "$$dest",printf '%s' "$$dest")); \
+	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \
+	    $(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$$plugins_native" "$$dest_native/plugins"; \
+	    $(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$$dest_native"; \
 	  fi; \
-	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server$(EXE) paseo$(EXE) hexu-paseo-daemon$(EXE) hexu-paseo-worker$(EXE) hexu-paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
+	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server$(EXE) paseo$(EXE) hexu-paseo$(EXE) hexu-paseo-daemon$(EXE) hexu-paseo-worker$(EXE) hexu-paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ]; then \
 	    clang_bin=$$(dirname "$$(command -v clang)"); \
 	    cp "$$clang_bin/libc++.dll" "$$clang_bin/libunwind.dll" "$$clang_bin/libz-1.dll" "$$dest/"; \
@@ -470,8 +484,8 @@ porffor-package: porffor-web-ui
 	  payload_dir=$$($(if $(EXE),cygpath -am .,pwd)); \
 	  HEXU_SERVER_PAYLOAD="$$payload_dir/payload" HEXU_SERVER_PAYLOAD_ID="$$payload_dir/payload-id" \
 	    CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
-	    --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \
-	  cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-server$(EXE)" "$(DIST_DIR_NATIVE)/hexu-server-$(HOST_NAME)$(EXE)"
+	    --bin hexu-server-launcher --manifest-path "$(ROOT_NATIVE)/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \
+	  cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/hexu-server-launcher$(EXE)" "$(DIST_DIR_NATIVE)/hexu-server-$(HOST_NAME)$(EXE)"
 	$(call sha256_beside,hexu-server-$(HOST_NAME)$(EXE))
 
 SERVER_DIST := $(PASEO)/packages/server/dist/server

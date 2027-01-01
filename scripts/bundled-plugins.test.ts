@@ -1,17 +1,38 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
+const PLUGINS_ROOT = resolve(process.env.HEXU_PLUGINS_DIR || join(ROOT, "..", "hexu", "plugins"));
+const UI_ROOT = resolve(process.env.HEXU_UI_DIR || join(ROOT, "..", "hexu-ui"));
 const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "sortie", "visual-ask"];
+
+function hasPopulatedPlugins(dir: string): boolean {
+  if (!existsSync(dir)) return false;
+  return BUNDLED_SERVER_PLUGINS.every((name) => existsSync(join(dir, name, "index.server.ts")));
+}
+
+function hasInitializedSubmodules(dir: string): boolean {
+  if (!hasPopulatedPlugins(dir)) return false;
+  return ["alias", "cleanup", "daybreak", "subscriptions", "yolo"].every((name) => {
+    const pluginDir = join(dir, name);
+    return existsSync(pluginDir) && readdirSync(pluginDir).length > 0;
+  });
+}
+
+const withPlugins = test.skipIf(!hasPopulatedPlugins(PLUGINS_ROOT));
+const withAllSubmodules = test.skipIf(!hasInitializedSubmodules(PLUGINS_ROOT));
+const withUi = test.skipIf(
+  !existsSync(join(UI_ROOT, "manager-files.txt")) || !hasPopulatedPlugins(PLUGINS_ROOT),
+);
 
 describe("bundled plugins standalone build and regressions", () => {
   for (const name of BUNDLED_SERVER_PLUGINS) {
-    test(`${name} bundles cleanly in an isolated directory with no node_modules`, () => {
-      const src = join(ROOT, "plugins", name);
+    withPlugins(`${name} bundles cleanly in an isolated directory with no node_modules`, () => {
+      const src = join(PLUGINS_ROOT, name);
       const entry = join(src, "index.server.ts");
       expect(existsSync(entry)).toBe(true);
 
@@ -51,24 +72,24 @@ describe("bundled plugins standalone build and regressions", () => {
     });
   }
 
-  test("native/hexu-ui/manager-files.txt lists valid files with zero @getpaseo/client imports", () => {
-    const listPath = join(ROOT, "native", "hexu-ui", "manager-files.txt");
+  withUi("hexu-ui/manager-files.txt lists valid files with zero @getpaseo/client imports", () => {
+    const listPath = join(UI_ROOT, "manager-files.txt");
     const files = readFileSync(listPath, "utf8")
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     expect(files.length).toBeGreaterThan(0);
     for (const rel of files) {
-      const full = join(ROOT, "plugins", "manager", rel);
+      const full = join(PLUGINS_ROOT, "manager", rel);
       expect(existsSync(full), `missing ${rel}`).toBe(true);
       const text = readFileSync(full, "utf8");
       expect(text, `${rel} must not import @getpaseo/client`).not.toContain("@getpaseo/client");
     }
   });
 
-  test("cua-driver START_DRIVER_SCRIPT clears stale socket, fixes ownership, and disables telemetry", () => {
+  withPlugins("cua-driver START_DRIVER_SCRIPT clears stale socket, fixes ownership, and disables telemetry", () => {
     const text = readFileSync(
-      join(ROOT, "plugins", "cua-driver", "server", "container.ts"),
+      join(PLUGINS_ROOT, "cua-driver", "server", "container.ts"),
       "utf8",
     );
     expect(text).toContain("rm -f /home/cua/.cache/cua-driver/cua-driver.sock");
@@ -77,19 +98,48 @@ describe("bundled plugins standalone build and regressions", () => {
     expect(text).toContain("command -v ffmpeg");
   });
 
-  test("manager resolves provider/model via listModels when model is omitted", () => {
+  withPlugins("manager resolves provider/model via listModels when model is omitted", () => {
     const text = readFileSync(
-      join(ROOT, "plugins", "manager", "server", "actions.ts"),
+      join(PLUGINS_ROOT, "manager", "server", "actions.ts"),
       "utf8",
     );
     expect(text).toContain("paseo.providers?.listModels");
     expect(text).toContain("${provider}/${model}");
   });
 
-  test("stageBundledPlugins stages all plugins with unprefixed IDs including parquet", () => {
+  test("stageBundledPlugins rewrites bun:sqlite in manager/server/statistics.ts to node:sqlite", () => {
+    const root = mkdtempSync(join(tmpdir(), "hexu-stage-manager-"));
+    try {
+      const mgr = join(root, "src", "manager");
+      mkdirSync(join(mgr, "server"), { recursive: true });
+      writeFileSync(join(mgr, "paseo-plugin.json"), JSON.stringify({ id: "manager", name: "Manager" }));
+      writeFileSync(join(mgr, "index.server.ts"), 'export { run } from "./server/statistics";\n');
+      writeFileSync(
+        join(mgr, "server", "statistics.ts"),
+        [
+          'import { Database } from "bun:sqlite";',
+          "export function run(dbPath: string) {",
+          "  const db = new Database(dbPath, { readonly: true, create: false });",
+          '  return db.query("SELECT 1").all();',
+          "}",
+        ].join("\n"),
+      );
+      const dest = join(root, "dest");
+      expect(stageBundledPlugins(join(root, "src"), dest)).toEqual(["manager"]);
+      const staged = readFileSync(join(dest, "manager", "server", "statistics.ts"), "utf8");
+      expect(staged).toContain('import { DatabaseSync as Database } from "node:sqlite";');
+      expect(staged).toContain("new Database(dbPath, { readOnly: true })");
+      expect(staged).toContain('db.prepare("SELECT 1").all()');
+      expect(staged).not.toContain("bun:sqlite");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  withAllSubmodules("stageBundledPlugins stages all plugins with unprefixed IDs including parquet", () => {
     const dest = mkdtempSync(join(tmpdir(), "hexu-stage-all-"));
     try {
-      const staged = stageBundledPlugins(join(ROOT, "plugins"), dest);
+      const staged = stageBundledPlugins(PLUGINS_ROOT, dest);
       expect(staged).toEqual([
         "alias",
         "cleanup",
