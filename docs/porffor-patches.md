@@ -106,7 +106,7 @@ Upstream: Ready (2 lines); `./selfhost verify`.
 
 ### `29`: Windows support
 
-[29](../porffor/patches/29-windows-support.patch) (30 files, `compiler/` & `runtime/`): Windows x64 (`win32`, MinGW-w64 CLANG64) support for `hexud-windows-x64.exe` and `hexu-windows-x64.exe` (upstream targets Linux/macOS):
+[29](../porffor/patches/29-windows-support.patch) (30 files, `compiler/` & `runtime/`): Windows x64 (`win32`, MinGW-w64 CLANG64) support for the native backend executables bundled with `hexu-server` (upstream targets Linux/macOS):
 - **Compiler/modules** (`compiler/{ada,index,modules,parse,precompile,uwebsockets}.js`, `runtime/index.js`): drive/backslash norm, `file:///`, `USERPROFILE` cache, `TEMP`/`TMP` scratch, COFF align cap, 64 MB stack, Win libs, unquoted `spawnSync('xargs', ...)`, `core.autocrlf=false` (uSockets).
 - **C shims** (`compiler/render.js` `RUNTIME_HEAD`): `_WIN32` `_setjmp`/`_longjmp`, `VirtualAlloc`/`VirtualFree` `mmap`/`munmap`/`mprotect`/`madvise`, `BCryptGenRandom` `getentropy`, `_fullpath` `realpath`, `GetModuleFileNameA` `readlink`, `sysconf`, `fpurge`/`fcntl` stubs, `O_*`/Winsock errnos, `localtime_s`/`_mkgmtime`, `Sleep(ceil)` `porf_idle_sleep`, UTF-8 UCRT locale, vectored crash diagnostics.
 - **Win64 FFI/sockets** (`runtime/node/ffi.js`, `compiler/uwebsockets/porf_uws.cpp`, `runtime/node/internal/uv.js`): `porf_ffi_win64_invoke` float/int dispatch, `LoadLibraryA`/`GetProcAddress`, `WSADuplicateSocketW` HTTP→WS detach, Win32 `SOCKET` in `guessHandle`, `uv_os_sock_t` casts in `setTypeOfService`.

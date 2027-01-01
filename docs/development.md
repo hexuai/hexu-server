@@ -2,44 +2,67 @@
 
 ## Prerequisites
 
-- Rust 1.89+ (CI pins `1.101.0`)
-- `gust` for distributed/cached Rust compilation (optional; plain `cargo` works identically)
-- Node.js 24+, Zig 0.17.1 (Linux), CMake, Zstd, and Python 3
-- Sibling `../hexu-paseo` checkout (or `HEXU_PASEO_DIR`) for full backend builds
+- Rust with the toolchain pinned in the [release workflow](../.github/workflows/release.yml).
+- Optional `gust` for distributed Rust compilation. Plain `cargo` supports the same options.
+- Node.js 24+, Zig 0.17.1 on Linux, CMake, Zstd, and Python 3 for native backend builds.
+- A sibling [hexu-paseo](https://github.com/maci0/hexu-paseo/tree/0.23.2-tp) checkout at the release's backend revision. Set `HEXU_PASEO_DIR` to use a different location.
+- A sibling [hexu](https://github.com/maci0/hexu) checkout for bundled plugins. Set `HEXU_PLUGINS_DIR` to point to a different checkout's `plugins/` directory.
 
 ## Build and test
 
-Test the Rust launcher crate:
+Test the Rust launcher and gateway.
 
 ```sh
 gust cargo test --locked -j 64
 ```
 
-Run the Porffor compiler and runtime smoke checks:
+Run the Porffor compiler and runtime smoke checks.
 
 ```sh
-make porffor-smoke PORFFOR_JOBS=$(nproc)
+make porffor-smoke PORFFOR_JOBS="$(nproc)"
 ```
 
-Build the full self-extracting server binary:
+Build the self-extracting server release.
 
 ```sh
 make porffor-deps
-make dist PORFFOR_JOBS=$(nproc)
+make dist PORFFOR_JOBS="$(nproc)"
 ```
+
+When testing a daemon, use a temporary home and a spare loopback port. Set `HOME`, `HEXU_HOME`, and `PASEO_HOME` to isolated directories. Keep the existing daemon on port 6767 available.
+
+Run the Linux loopback benchmark against the gateway and a test backend. It measures round-trip latency, throughput, and gateway RSS.
+
+```sh
+gust cargo test --locked -j 64 --release -p hexu-server --test gateway benchmark -- --ignored --nocapture
+```
+
+## Gateway source map
+
+| Path | Responsibility |
+| --- | --- |
+| `src/server.rs` | Unpacked `hexu-server` entry point for `daemon run`, `serve`, and CLI dispatch |
+| `src/gateway.rs` | Tokio listener, forwarding, and shutdown handling |
+| `src/backend/mod.rs` | `Backend` lifecycle contract |
+| `src/backend/paseo.rs` | `PaseoBackend`, sibling supervisor, and worker endpoint |
+| `launcher/Cargo.toml`, `src/main.rs` | `hexu-server-launcher` package and extraction entry point |
+| `scripts/stage-gateway.ts`, `porffor/gateway.patch` | Stage native compiler inputs and apply the gateway adapter patch to those copies |
 
 ## Make targets
 
 | Target | Outcome |
 | --- | --- |
-| `make porffor-compiler` | Fetch pinned Porffor, apply `porffor/patches/*.patch`, run precompile |
-| `make porffor-smoke` | Run all native compiler, GC, FFI, and Node-parity smoke tests |
-| `make porffor-latest` | Advance `porffor-revision` to upstream latest alpha and run smoke checks |
-| `make porffor-cli` | Compile `hexu-server` CLI binary |
-| `make daemon` | Compile supervisor, worker, terminal worker, and speech worker |
-| `make dist` | Package `dist/hexu-server-<host>` + `.sha256` + license notice |
+| `make porffor-compiler` | Fetch pinned Porffor, apply local patches, and precompile |
+| `make porffor-smoke` | Run native compiler, GC, FFI, and Node-parity smoke tests |
+| `make porffor-latest` | Advance the Porffor pin to the latest upstream alpha and run smoke checks |
+| `make gateway` | Compile the standalone Tokio gateway |
+| `make porffor-cli` | Build the gateway and compile the sibling Paseo backend CLI |
+| `make daemon` | Compile the backend supervisor and workers |
+| `make dist` | Stage the gateway, backend executables, and plugins. Build the distribution launcher and write its checksum. |
 
 ## Releases
+
+Use `hexu-server-v1.0.0` for the first Tokio gateway release and `hexu-server-vX.Y.Z` for future server releases. The server tag versions the bundle independently of its backend and plugins. The [release workflow](../.github/workflows/release.yml) also accepts legacy tags for compatibility.
 
 1. Tag `hexu-server-vX.Y.Z` (or `vX.Y.Z-hexu-N`) and push.
 2. `.github/workflows/release.yml` checks out `maci0/hexu-paseo` and `maci0/hexu` plugins, builds Linux x64 (on `sortie`), Windows x64 (`windows-2025` MSYS2 CLANG64), and optional macOS (`arm64`/`x64`), verifies `SHA256SUMS`, and publishes the GitHub release.
