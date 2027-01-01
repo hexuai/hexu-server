@@ -69,3 +69,43 @@ jobs:
         run: cargo test --locked
       - name: Run Porffor smoke suite
         run: make porffor-smoke PORFFOR_JOBS=$(nproc)
+
+  gateway-transports:
+    name: Gateway WebSocket, Unix and shared memory (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu-paseo
+          ref: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Prepare the daemon with the gateway adapter
+        working-directory: .deps/hexu-paseo
+        run: |
+          git apply --ignore-space-change "$GITHUB_WORKSPACE/porffor/gateway.patch"
+          ONNXRUNTIME_NODE_INSTALL=skip node scripts/npm-retry.mjs ci --include-workspace-root \
+            --workspace=@getpaseo/protocol --workspace=@getpaseo/relay \
+            --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin \
+            --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins \
+            --workspace=@getpaseo/server --workspace=@getpaseo/cli
+          npm run build:server
+      - name: Exercise three transports through the gateway process
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          cargo +1.101.0 build --locked --bin hexu-server
+          node_prefix=$(dirname "$(dirname "$(command -v node)")")
+          cc -O2 -shared -fPIC -pthread -I"$node_prefix/include/node" \
+            deps/tp3-napi/tp3_native.c -ldl -o "$RUNNER_TEMP/tp3_native.node"
+          HEXU_GATEWAY_BINARY="$PWD/target/debug/hexu-server" \
+          PASEO_TP3_NATIVE_PATH="$RUNNER_TEMP/tp3_native.node" \
+            node --test scripts/gateway-transports.test.ts
