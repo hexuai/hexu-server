@@ -42,30 +42,32 @@ function saveEntry(root: string, key: string, record: Buffer): void {
   }
 }
 
+function entryKey(cache: PluginArtifactCache, input: string): string {
+  return sha256(JSON.stringify([cache.fingerprint, input])).toString("hex");
+}
+
+export function restorePlugin(cache: PluginArtifactCache | undefined, input: string, output: string): boolean {
+  if (!cache) return false;
+  const key = entryKey(cache, input);
+  const current = readEntry(cache.root, key);
+  const record = current ?? (cache.previousRoot && readEntry(cache.previousRoot, key));
+  if (!record) return false;
+  writeFileSync(output, record.subarray(digestSize), { mode: 0o755 });
+  if (!current) saveEntry(cache.root, key, record);
+  return true;
+}
+
 export async function buildOrRestore(
   cache: PluginArtifactCache | undefined,
   input: string,
   output: string,
   build: () => void | Promise<void>,
 ): Promise<boolean> {
-  if (!cache) {
-    await build();
-    return false;
-  }
-
-  const key = sha256(JSON.stringify([cache.fingerprint, input])).toString("hex");
-  const current = readEntry(cache.root, key);
-  const record = current ?? (cache.previousRoot && readEntry(cache.previousRoot, key));
-  if (record) {
-    writeFileSync(output, record.subarray(digestSize), { mode: 0o755 });
-    if (!current) {
-      saveEntry(cache.root, key, record);
-    }
-    return true;
-  }
-
+  if (restorePlugin(cache, input, output)) return true;
   await build();
-  const payload = readFileSync(output);
-  saveEntry(cache.root, key, Buffer.concat([sha256(payload), payload]));
+  if (cache) {
+    const payload = readFileSync(output);
+    saveEntry(cache.root, entryKey(cache, input), Buffer.concat([sha256(payload), payload]));
+  }
   return false;
 }
