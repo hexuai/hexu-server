@@ -309,9 +309,12 @@ cp "$(OPENCODE_DIST)/v2/bridge-plugin.bundle.mjs" "$(OPENCODE_DIST)/v2/state.mjs
 cp "$(PASEO)/LICENSE" "$(PASEO)/packages/server/package.json" "$(1)/";
 endef
 
-porffor-worker: gateway-sources porffor-terminal-worker porffor-speech-worker
+.PHONY: porffor-daemon-worker
+porffor-daemon-worker: gateway-sources porffor-xterm
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) "$(BUILD_DIR_NATIVE)/gateway/packages/server/src/server/daemon-worker.ts" -o "$(BUILD_DIR)/porffor/hexu-paseo-worker$(EXE)"
 	@set -eu; $(call copy_porffor_assets,$(BUILD_DIR)/porffor)
+
+porffor-worker: porffor-terminal-worker porffor-speech-worker porffor-daemon-worker
 	$(MAKE) porffor-plugin-runtime PASEO_IS_BUILT=1
 	@if [ -n "$(EXE)" ]; then \
 	  for dll in "$$(dirname "$$(command -v clang || command -v gcc)")/libsqlite3-0.dll" /clang64/bin/libsqlite3-0.dll /ucrt64/bin/libsqlite3-0.dll /mingw64/bin/libsqlite3-0.dll; do \
@@ -323,19 +326,21 @@ PLUGIN_RUNTIME := $(BUILD_DIR)/porffor/plugin-runtime
 PLUGIN_RUNTIME_NATIVE := $(BUILD_DIR_NATIVE)/porffor/plugin-runtime
 PORFFOR_DEPS_NATIVE := $(if $(EXE),$(shell cygpath -m "$(USERPROFILE)"),$(HOME))/.cache/porffor/deps
 
-.PHONY: porffor-plugin-runtime porffor-plugin-sdk porffor-server-plugin-shard
+.PHONY: porffor-plugin-runtime porffor-plugin-sdk porffor-plugin-shard
 porffor-plugin-sdk:
 	mkdir -p "$(PORFFOR_DEPS_NATIVE)"
 	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(PLUGIN_RUNTIME_NATIVE)" \
 	  --porffor-deps "$(PORFFOR_DEPS_NATIVE)" --revision "$(PORFFOR_KEY)"
 
 porffor-plugin-runtime: porffor-build
+	mkdir -p "$(BUILD_DIR)/runtime-bin"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data packages/server/src/server/plugins/compiler-worker-native.ts -o "$(BUILD_DIR)/runtime-bin/hexu-paseo-plugin-compiler$(EXE)"
+	cd "$(PORFFOR_DIR)" && $(PORF) native -O2 -s -j=$(PORFFOR_JOBS) --compress-data runtime/index.js -o "$(BUILD_DIR)/runtime-bin/porf$(EXE)"
 	$(MAKE) porffor-plugin-sdk
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data packages/server/src/server/plugins/compiler-worker-native.ts -o "$(PLUGIN_RUNTIME)/hexu-paseo-plugin-compiler$(EXE)"
-	cd "$(PORFFOR_DIR)" && $(PORF) native -O2 -s -j=$(PORFFOR_JOBS) --compress-data runtime/index.js -o "$(PLUGIN_RUNTIME)/porf$(EXE)"
+	cp "$(BUILD_DIR)/runtime-bin/"* "$(PLUGIN_RUNTIME)/"
 
-porffor-server-plugin-shard: porffor-build
-	test -n "$$HEXU_SERVER_PLUGIN_SHARD"
+porffor-plugin-shard: porffor-build
+	test -n "$$HEXU_PLUGIN_SHARD"
 	$(MAKE) porffor-plugin-sdk
 	$(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$(if $(EXE),$(shell cygpath -m "$(PLUGINS_DIR)"),$(PLUGINS_DIR))" "$(BUILD_DIR_NATIVE)/porffor/plugins"
 	$(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$(BUILD_DIR_NATIVE)/porffor"
@@ -461,21 +466,43 @@ porffor-dist: porffor-cli porffor-supervisor porffor-worker
 	$(MAKE) porffor-package
 	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt" && $(NODE) "$(ROOT)/scripts/single-licenses.ts" "$(SINGLE_RUST_TARGET)" >> "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
 
-porffor-package: porffor-web-ui
+# Release CI builds these payload parts on independent Linux runners.
+RELEASE_CORE_PART := $(BUILD_DIR)/release-core
+.PHONY: release-core-cli release-core-worker release-core-sidecars release-core-runtime
+release-core-cli: porffor-cli porffor-web-ui
+	mkdir -p "$(RELEASE_CORE_PART)" "$(DIST_DIR)"
+	cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server paseo hexu-paseo) "$(RELEASE_CORE_PART)/"
+	cp -R "$(PORFFOR_WEB_UI_DIR)" "$(RELEASE_CORE_PART)/web-ui"
+	tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt"
+	$(NODE) "$(ROOT)/scripts/single-licenses.ts" "$(SINGLE_RUST_TARGET)" >> "$(DIST_DIR)/licenses-$(HOST_NAME).txt"
+	mkdir -p "$(RELEASE_CORE_PART)/licenses"
+	cp "$(MUSL_LIBS)/licenses/"* "$(RELEASE_CORE_PART)/licenses/"
+	cp "$(PORFFOR_DIR)/LICENSE" "$(RELEASE_CORE_PART)/licenses/porffor-LICENSE"
+
+release-core-worker: porffor-daemon-worker
+	mkdir -p "$(RELEASE_CORE_PART)"
+	cp -R $(addprefix "$(BUILD_DIR)/porffor/",assets builtin-plugins skills shell-integration opencode LICENSE package.json hexu-paseo-worker) "$(RELEASE_CORE_PART)/"
+
+release-core-sidecars: porffor-supervisor porffor-terminal-worker porffor-speech-worker
+	mkdir -p "$(RELEASE_CORE_PART)/licenses"
+	cp $(addprefix "$(BUILD_DIR)/porffor/",hexu-paseo-daemon hexu-paseo-terminal-worker $(PORFFOR_SPEECH_FILES)) "$(RELEASE_CORE_PART)/"
+	cp "$(GLIBC_LIBS)/licenses/"* "$(RELEASE_CORE_PART)/licenses/"
+
+release-core-runtime: porffor-plugin-runtime
+	mkdir -p "$(RELEASE_CORE_PART)"
+	cp -P -R "$(PLUGIN_RUNTIME)" "$(RELEASE_CORE_PART)/"
+
+porffor-package: $(if $(PORFFOR_PREPARED_CORE),,porffor-web-ui)
 	@mkdir -p "$(DIST_DIR)"
 	@set -eu; \
 	  stage=$$(mktemp -d "$(DIST_DIR)/.porffor-package.XXXXXX"); \
 	  trap 'rm -rf "$$stage"' EXIT; \
 	  dest="$$stage/files"; \
+	  mkdir -p "$$dest"; \
+	  $(if $(PORFFOR_PREPARED_CORE),cp -P -R "$(PORFFOR_PREPARED_CORE)/." "$$dest"/;, \
 	  $(call copy_porffor_assets,$$dest) \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
-	  if [ -d "$(PLUGINS_DIR)" ]; then \
-	    dest_native=$$($(if $(EXE),cygpath -m "$$dest",printf '%s' "$$dest")); \
-	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \
-	    $(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$$plugins_native" "$$dest_native/plugins"; \
-	    $(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$$dest_native" "$$plugins_native"; \
-	  fi; \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",hexu-server$(EXE) paseo$(EXE) hexu-paseo$(EXE) hexu-paseo-daemon$(EXE) hexu-paseo-worker$(EXE) hexu-paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ]; then \
 	    clang_bin=$$(dirname "$$(command -v clang)"); \
@@ -490,7 +517,13 @@ porffor-package: porffor-web-ui
 	    cp "$$licenses/zlib/LICENSE" "$$dest/licenses/zlib-LICENSE"; \
 	    if [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
 	  fi; \
-	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
+	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";)) \
+	  if [ -d "$(PLUGINS_DIR)" ]; then \
+	    dest_native=$$($(if $(EXE),cygpath -m "$$dest",printf '%s' "$$dest")); \
+	    plugins_native=$$($(if $(EXE),cygpath -m "$(PLUGINS_DIR)",printf '%s' "$(PLUGINS_DIR)")); \
+	    $(NODE) "$(ROOT_NATIVE)/scripts/stage-bundled-plugins.ts" "$$plugins_native" "$$dest_native/plugins"; \
+	    $(PORF_ENV) HEXU_PASEO_DIR="$(PASEO_NATIVE)" PORF_ENTRY="$(PORFFOR_DIR_NATIVE)/runtime/index.js" PORFFOR_JOBS="$(PORFFOR_JOBS)" $(NODE) "$(ROOT_NATIVE)/scripts/precompile-bundled-plugins.ts" "$$dest_native" "$$plugins_native"; \
+	  fi; \
 	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
 	  cd "$$stage"; \

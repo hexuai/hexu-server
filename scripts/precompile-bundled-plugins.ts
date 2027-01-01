@@ -231,9 +231,13 @@ async function runWorkers<T>(
   if (failure) throw failure.reason;
 }
 
+type PluginShard = { index: number; count: number };
+
 interface PrecompileOptions {
   jobs?: number;
   cache?: PluginArtifactCache;
+  shard?: PluginShard;
+  requireCacheHit?: boolean;
 }
 
 export async function precompileBundledPlugins(
@@ -250,16 +254,20 @@ export async function precompileBundledPlugins(
     const entry = findClientEntry(dir);
     return entry ? [{ id, dir, entry }] : [];
   });
-  await runWorkers(entries, options.jobs ?? defaultJobs(), async ({ id, dir, entry }) => {
+  const assigned = entries.filter((_, index) => !options.shard || index % options.shard.count === options.shard.index);
+  await runWorkers(assigned, options.jobs ?? defaultJobs(), async ({ id, dir, entry }) => {
     const digest = sourceHash(dir);
     const key = clientLibraryName(id, digest, target);
     const library = join(out, key);
     const started = performance.now();
-    const restored = await buildOrRestore(options.cache, `client:${key}`, library, () => build(entry, library));
+    const restored = await buildOrRestore(options.cache, `client:${key}`, library, () => {
+      if (options.requireCacheHit) throw new Error(`Missing or invalid shard cache entry for client plugin ${id}`);
+      return build(entry, library);
+    });
     writeFileSync(library + ".sha256", sha256(library).toString("hex") + "\n");
     console.log(`Client plugin ${id}: ${restored ? "cache hit" : "compiled"} in ${((performance.now() - started) / 1000).toFixed(2)}s`);
   });
-  return entries.map(({ id }) => id);
+  return assigned.map(({ id }) => id);
 }
 
 function loadEsbuildApi(runtimeDir: string) {
@@ -381,8 +389,6 @@ async function compileServerWithPorffor(
 
 export interface ServerPrecompileOptions extends PrecompileOptions {
   target?: PluginBuildTarget;
-  shard?: { index: number; count: number };
-  requireCacheHit?: boolean;
   bundleServer?: (entryPath: string, runtimeDir: string) => Promise<string>;
   compileServer?: (
     bundle: string,
@@ -419,7 +425,7 @@ export async function precompileBundledServerPlugins(
     const bundle = await bundleServer(entry, runtimeDir);
     const fileName = nativeServerExecutableName(revision, bundle, target.platform);
     const output = join(prebuiltDir, fileName);
-    if (!existsSync(output) && !bundles.has(fileName)) bundles.set(fileName, { id, bundle, output });
+    if ((options.requireCacheHit || !existsSync(output)) && !bundles.has(fileName)) bundles.set(fileName, { id, bundle, output });
     ids.push(id);
   }
   // Partition after deduplication so identical bundles always have one owner.
@@ -474,26 +480,34 @@ async function main() {
   const revision = join(release, "plugin-runtime", "revision");
   const hasRuntime = existsSync(revision);
   const cache = hasRuntime ? pluginCache(release, target, readFileSync(revision, "utf8")) : undefined;
-  const shardSpec = process.env.HEXU_SERVER_PLUGIN_SHARD;
+  const shardSpec = process.env.HEXU_PLUGIN_SHARD;
+  let shard: PluginShard | undefined;
   if (shardSpec !== undefined) {
     const [index, count] = shardSpec.split("/").map(Number);
     if (!/^\d+\/[1-9]\d*$/.test(shardSpec) ||
         !Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index >= count || !cache) {
-      throw new Error("A server plugin shard requires a valid zero-based index/count and an available cache");
+      throw new Error("A plugin shard requires a valid zero-based index/count and an available cache");
     }
-    const started = performance.now();
-    const ids = await precompileBundledServerPlugins(release, { jobs: serverJobs, cache, target, shard: { index, count } });
-    console.log(`Server plugin shard ${shardSpec}: ${ids.join(", ")} in ${((performance.now() - started) / 1000).toFixed(2)}s`);
-    return;
+    shard = { index, count };
   }
+  const requireCacheHit = process.env.HEXU_PLUGIN_CACHE_ONLY === "1";
   const started = performance.now();
-  const clients = await precompileBundledPlugins(release, compileClient, target, { jobs: clientJobs, cache });
+  const clients = await precompileBundledPlugins(release, compileClient, target, {
+    jobs: clientJobs, cache, shard, requireCacheHit,
+  });
   console.log(`precompiled ${clients.length} bundled client plugins: ${clients.join(", ")}`);
   if (hasRuntime) {
-    const sources = process.argv[3] || process.env.HEXU_PLUGINS_DIR || join(repoRoot, "..", "hexu", "plugins");
-    buildSharedBoardHelper(release, resolve(sources));
-    const servers = await precompileBundledServerPlugins(release, { jobs: serverJobs, cache, target, requireCacheHit: process.env.HEXU_SERVER_PLUGIN_CACHE_ONLY === "1" });
+    if (!shard) {
+      const sources = process.argv[3] || process.env.HEXU_PLUGINS_DIR || join(repoRoot, "..", "hexu", "plugins");
+      buildSharedBoardHelper(release, resolve(sources));
+    }
+    const servers = await precompileBundledServerPlugins(release, {
+      jobs: serverJobs, cache, target, shard, requireCacheHit,
+    });
     console.log(`precompiled ${servers.length} bundled server plugins: ${servers.join(", ")}`);
+  }
+  if (shard) {
+    console.log(`Plugin shard ${shardSpec}: ${((performance.now() - started) / 1000).toFixed(2)}s`);
   }
   console.log(`Bundled plugin precompilation: ${((performance.now() - started) / 1000).toFixed(2)}s (client workers: ${clientJobs}, server workers: ${serverJobs})`);
 }

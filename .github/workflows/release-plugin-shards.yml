@@ -12,6 +12,9 @@ on:
       shards:
         type: string
         required: true
+      cache_run:
+        type: string
+        default: ''
       paseo:
         type: string
         required: true
@@ -64,6 +67,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Find the previous release plugin cache
         id: plugin-cache
+        if: inputs.cache_run == ''
         continue-on-error: true
         shell: bash
         env:
@@ -72,22 +76,22 @@ jobs:
         run: |
           node scripts/find-release-plugin-cache.ts "$CACHE_ARTIFACT"
       - name: Restore the previous release plugin cache
-        if: steps.plugin-cache.outputs.run-id != ''
+        if: inputs.cache_run != '' || steps.plugin-cache.outputs.run-id != ''
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: hexu-server-plugin-cache-${{ runner.os }}-${{ runner.arch }}
           path: ${{ env.HEXU_PLUGIN_CACHE_PREVIOUS }}
-          run-id: ${{ steps.plugin-cache.outputs.run-id }}
+          run-id: ${{ inputs.cache_run || steps.plugin-cache.outputs.run-id }}
           github-token: ${{ github.token }}
-      - name: Precompile assigned server plugins
+      - name: Precompile assigned plugins
         env:
-          HEXU_SERVER_PLUGIN_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          HEXU_PLUGIN_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           make porffor-deps
-          make porffor-server-plugin-shard
+          make porffor-plugin-shard
           mkdir -p "$HEXU_PLUGIN_CACHE_DIR"
-          printf '%s\n' "$HEXU_SERVER_PLUGIN_SHARD" > "$HEXU_PLUGIN_CACHE_DIR/shard"
+          printf '%s\n' "$HEXU_PLUGIN_SHARD" > "$HEXU_PLUGIN_CACHE_DIR/shard"
       - name: Upload verified cache records
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
