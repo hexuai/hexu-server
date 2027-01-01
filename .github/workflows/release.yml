@@ -244,6 +244,9 @@ jobs:
       - *save_plugin_cache
 
   macos:
+    permissions:
+      contents: read
+      actions: read
     name: Build and verify hexu-server (macOS ${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
     # Compiling the bundled plugins takes up to an hour of it.
@@ -295,6 +298,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pkgconfig"
           printf '%s\n' 'Name: zlib' 'Description: macOS system zlib' 'Version: 1.2.12' 'Libs: -lz' > "$RUNNER_TEMP/pkgconfig/zlib.pc"
           printf 'PKG_CONFIG_PATH=%s\n' "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - *find_plugin_cache
+      - *restore_plugin_cache
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
           # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
@@ -314,6 +319,7 @@ jobs:
             dist/hexu-server-${{ matrix.host }}
             dist/hexu-server-${{ matrix.host }}.sha256
           if-no-files-found: error
+      - *save_plugin_cache
 
   check:
     name: Install and start hexu-server (${{ matrix.label }})
