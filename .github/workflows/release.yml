@@ -338,9 +338,11 @@ jobs:
           - label: arm64
             host: darwin-arm64
             runner: macos-15
+            shards: plugins-macos-arm64
           - label: x64
             host: darwin-x64
             runner: macos-15-intel
+            shards: plugins-macos-x64
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -367,13 +369,15 @@ jobs:
           root="${RUNNER_TEMP}/plugin-cache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           printf 'HEXU_PLUGIN_CACHE_DIR=%s/current\n' "$root" >> "$GITHUB_ENV"
       - name: Download plugin shards
+        if: needs[matrix.shards].outputs.generation != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: hexu-plugin-shard-${{ matrix.host }}-${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.generation || needs.plugins-macos-x64.outputs.generation }}-*
+          pattern: hexu-plugin-shard-${{ matrix.host }}-${{ needs[matrix.shards].outputs.generation }}-*
           path: ${{ runner.temp }}/plugin-shards-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Verify and merge server plugin cache records
+      - name: Verify and merge available plugin cache records
+        id: plugin-shards
         shell: bash
-        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ matrix.host == 'darwin-arm64' && needs.plugins-macos-arm64.outputs.count || needs.plugins-macos-x64.outputs.count }}"
+        run: node scripts/merge-plugin-shard-caches.ts "$RUNNER_TEMP/plugin-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$HEXU_PLUGIN_CACHE_DIR" "${{ needs[matrix.shards].outputs.count }}" --allow-missing
       - uses: ./.github/actions/release-core
         with:
           paseo: ${{ needs.sources.outputs.paseo }}
@@ -386,7 +390,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
       - name: Build and verify hexu-server-${{ matrix.host }}
         env:
-          HEXU_PLUGIN_CACHE_ONLY: "1"
+          HEXU_PLUGIN_CACHE_ONLY: ${{ steps.plugin-shards.outputs.complete == 'true' && '1' || '0' }}
           # Without it, GitHub's request limit for the runner's address can refuse the release lookup.
           GITHUB_TOKEN: ${{ github.token }}
           HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
@@ -394,6 +398,10 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
           cargo test --locked
+          if [[ "$HEXU_PLUGIN_CACHE_ONLY" != 1 ]]; then
+            # A warm core archive can be restored without installing the source compiler.
+            make porffor-compiler
+          fi
           HEXU_ESBUILD_API_PATH="$PWD/builds/release-core/esbuild-api.cjs" \
             make porffor-package PORFFOR_PREPARED_CORE="$PWD/builds/release-core" PACKAGE_LEVEL=8
           (cd dist && shasum -a 256 -c "hexu-server-${{ matrix.host }}.sha256")
