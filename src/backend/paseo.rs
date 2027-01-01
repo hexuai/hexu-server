@@ -117,18 +117,35 @@ fn local_target(listen: &str) -> io::Result<Option<SocketAddr>> {
     )))
 }
 
-const PARQUET_WRITER: &str = "HEXU_PARQUET_WRITER";
+/// Programs of bundled plugins that a release ships beside the supervisor, with the variables that
+/// name them. The gateway sets the first variable.
+const HELPERS: [(&str, &[&str]); 2] = [
+    (
+        "hexu-parquet",
+        &["HEXU_PARQUET_WRITER", "PASEO_PARQUET_WRITER"],
+    ),
+    ("hexu-agent-freeze", &["HEXU_FREEZE_HELPER"]),
+];
 
-/// The program of the Parquet plugin that this release ships, unless the user has set another.
-fn parquet_writer(supervisor: &Path) -> Option<PathBuf> {
-    if [PARQUET_WRITER, "PASEO_PARQUET_WRITER"]
-        .iter()
-        .any(|name| env::var_os(name).is_some())
+/// The shipped program, unless one of the values names a program of the user's choice.
+fn shipped_helper(
+    supervisor: &Path,
+    program: &str,
+    values: impl IntoIterator<Item = OsString>,
+) -> Option<PathBuf> {
+    let daemon = supervisor.file_name()?;
+    // A server started from an agent's shell inherits the path that an older release set.
+    let of_a_release = |path: &Path| {
+        path.is_absolute() && (!path.exists() || path.with_file_name(daemon).is_file())
+    };
+    if values
+        .into_iter()
+        .any(|value| !value.is_empty() && !of_a_release(Path::new(&value)))
     {
         return None;
     }
-    let writer = supervisor.with_file_name(format!("hexu-parquet{}", env::consts::EXE_SUFFIX));
-    writer.is_file().then_some(writer)
+    let helper = supervisor.with_file_name(format!("{program}{}", env::consts::EXE_SUFFIX));
+    helper.is_file().then_some(helper)
 }
 
 pub struct PaseoBackend {
@@ -160,8 +177,14 @@ impl Backend for PaseoBackend {
             .inspect_err(|e| eprintln!("hexu-server: backend crashes are not recorded: {e}"))
             .ok();
         let mut cmd = Command::new(&config.supervisor);
-        if let Some(writer) = parquet_writer(&config.supervisor) {
-            cmd.env(PARQUET_WRITER, writer);
+        for (program, names) in HELPERS {
+            let values = names.iter().filter_map(env::var_os);
+            if let Some(helper) = shipped_helper(&config.supervisor, program, values) {
+                for name in names {
+                    cmd.env_remove(name);
+                }
+                cmd.env(names[0], helper);
+            }
         }
         cmd.args(config.args)
             .env("PASEO_HOME", config.home)
@@ -267,14 +290,31 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_parquet_writer_of_the_release() {
+    fn passes_shipped_helpers_unless_the_user_chose_another() {
         let dir = tempfile::tempdir().unwrap();
-        let supervisor = dir.path().join("hexu-paseo-daemon");
-        assert_eq!(parquet_writer(&supervisor), None);
-        let writer = dir
-            .path()
-            .join(format!("hexu-parquet{}", env::consts::EXE_SUFFIX));
-        fs::write(&writer, "").unwrap();
-        assert_eq!(parquet_writer(&supervisor), Some(writer));
+        let file = |folder: &str, name: &str| {
+            let path = dir
+                .path()
+                .join(folder)
+                .join(format!("{name}{}", env::consts::EXE_SUFFIX));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "").unwrap();
+            path
+        };
+        let supervisor = file("new", "hexu-paseo-daemon");
+        file("old", "hexu-paseo-daemon");
+        for (program, _) in HELPERS {
+            let find = |values: Vec<OsString>| shipped_helper(&supervisor, program, values);
+            assert_eq!(find(vec![]), None);
+            let shipped = file("new", program);
+            assert_eq!(find(vec![]), Some(shipped.clone()));
+            assert_eq!(find(vec!["".into()]), Some(shipped.clone()));
+            let old = file("old", program);
+            assert_eq!(find(vec![old.into()]), Some(shipped.clone()));
+            let pruned = dir.path().join("pruned").join(program);
+            assert_eq!(find(vec![pruned.into()]), Some(shipped));
+            assert_eq!(find(vec![file("user", program).into()]), None);
+            assert_eq!(find(vec![program.into()]), None);
+        }
     }
 }

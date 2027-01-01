@@ -2,6 +2,8 @@
 // Needs a user without a ~/.paseo, such as a fresh CI runner.
 //   check-release.ts <hexu CLI> <hexu-server binary>
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { on, once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -44,6 +46,39 @@ async function settledPlugins(): Promise<ListedPlugin[]> {
   }
 }
 
+/** Calls a plugin the way the app does. */
+async function callPlugin(pluginId: string, method: string): Promise<Record<string, unknown>> {
+  const { listen } = JSON.parse(readFileSync(join(home, "paseo.pid"), "utf8")) as { listen: string };
+  const signal = AbortSignal.timeout(START_LIMIT_MS);
+  const ws = new WebSocket(`ws://${listen}/ws`);
+  try {
+    await once(ws, "open", { signal });
+    const messages = on(ws, "message", { signal });
+    ws.send(JSON.stringify({ type: "hello", clientId: `release_${randomUUID()}`, clientType: "cli", protocolVersion: 1 }));
+    const requestId = randomUUID();
+    for await (const [event] of messages) {
+      if (typeof event.data !== "string") continue;
+      const { message } = JSON.parse(event.data);
+      if (message?.type === "status" && message.payload.status === "server_info") {
+        const request = { type: "plugin.rpc.invoke.request", requestId, pluginId, method, input: {} };
+        ws.send(JSON.stringify({ type: "session", message: request }));
+      } else if (message?.payload?.requestId === requestId) {
+        if (message.type !== "plugin.rpc.invoke.response") throw new Error(JSON.stringify(message.payload));
+        return message.payload.output;
+      }
+    }
+    throw new Error("the connection closed");
+  } finally {
+    ws.close();
+  }
+}
+
+const FREEZE_DRIVERS: Partial<Record<NodeJS.Platform, string>> = {
+  linux: "linux-cgroup",
+  win32: "windows-win32",
+  darwin: "macos-posix",
+};
+
 const problems: string[] = [];
 run(cli, "install", server);
 run(cli, "start");
@@ -58,6 +93,16 @@ try {
     if (plugin.status !== "running") {
       problems.push(`${plugin.id} is ${plugin.status}: ${plugin.error ?? "no error given"}`);
     }
+  }
+  // The plugin runs without its helper too, but then it cannot freeze anything.
+  try {
+    const dashboard = await callPlugin("agent-freeze", "agent_freeze.dashboard");
+    console.log("agent_freeze.dashboard:", dashboard);
+    if (dashboard.memory !== FREEZE_DRIVERS[process.platform]) {
+      problems.push(`agent-freeze cannot freeze in memory: ${dashboard.diagnostic}`);
+    }
+  } catch (error) {
+    problems.push(`agent_freeze.dashboard failed: ${error}`);
   }
 } finally {
   run(cli, "stop");
@@ -79,4 +124,4 @@ if (problems.length > 0) {
   console.error(`The release is broken:\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
-console.log("Every plugin runs and none was compiled.");
+console.log("Every plugin runs with its helper, and none was compiled.");
