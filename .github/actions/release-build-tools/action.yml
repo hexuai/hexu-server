@@ -34,7 +34,8 @@ runs:
             tmp=$(mktemp "$archive_dir/zig.XXXXXX")
             trap 'rm -f -- "$tmp"' EXIT
             curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-              --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+              --connect-timeout 15 --speed-limit 4096 --speed-time 45 \
+              --max-time 360 --retry-max-time 420 \
               "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
             printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
             mv -f "$tmp" "$archive"
