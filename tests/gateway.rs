@@ -609,3 +609,194 @@ async fn startup_rejects_invalid_or_unenforceable_capability_scopes() {
         assert!(String::from_utf8_lossy(&output.stderr).contains(error));
     }
 }
+
+#[tokio::test]
+async fn warm_handover_transfers_listener_fd_and_notifies_systemd() {
+    use std::os::unix::net::UnixDatagram;
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let notify_path = dir.join("notify.sock");
+    let notify_rx = UnixDatagram::bind(&notify_path).unwrap();
+    notify_rx.set_nonblocking(true).unwrap();
+
+    let v1_dir = dir.join("v1");
+    let v2_dir = dir.join("v2");
+    fs::create_dir_all(&v1_dir).unwrap();
+    fs::create_dir_all(&v2_dir).unwrap();
+
+    // Two mock backend TCP servers (v1 and v2) that answer health/warm endpoints and echo their version.
+    let v1_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v1_port = v1_backend.local_addr().unwrap().port();
+    let v2_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v2_port = v2_backend.local_addr().unwrap().port();
+
+    let spawn_mock_worker = |listener: TcpListener, tag: &'static str| {
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req.starts_with("GET /api/internal/warm-status ")
+                        || req.starts_with("GET /api/internal/warm-ready")
+                    {
+                        r#"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"ready":true,"standby":true,"activated":false,"fatal":false,"plugins":{"ready":true}}"#.replace("\\r\\n", "\r\n")
+                    } else if req.starts_with("POST /api/internal/warm-activate ") {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":true}".to_owned()
+                    } else if req.starts_with("POST /api/internal/warm-quiesce ") {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":true}".to_owned()
+                    } else if req.starts_with("GET /api/health ") {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+                    } else {
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{tag}", tag.len())
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        })
+    };
+    let _t1 = spawn_mock_worker(v1_backend, "v1");
+    let _t2 = spawn_mock_worker(v2_backend, "v2");
+
+    for (folder, port) in [(&v1_dir, v1_port), (&v2_dir, v2_port)] {
+        if fs::hard_link(SERVER, folder.join("hexu-server")).is_err() {
+            fs::copy(SERVER, folder.join("hexu-server")).unwrap();
+        }
+        script(
+            &folder.join("hexu-paseo-daemon"),
+            &format!(
+                r#"
+trap 'exit 0' TERM
+echo "{port}" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_GATEWAY_LISTEN" > "{}/public"
+while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
+"#,
+                folder.display()
+            ),
+        );
+    }
+
+    let mut old_child = Command::new(v1_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .env("NOTIFY_SOCKET", &notify_path)
+        .args(["daemon", "run", "--home"])
+        .arg(dir)
+        .args(["--listen", "127.0.0.1:0"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let old_pid = old_child.id().unwrap();
+    let public: SocketAddr = read(&v1_dir.join("public")).await.parse().unwrap();
+
+    // Wait for handover.json to be published by v1.
+    let _ = read(&dir.join("handover.json")).await;
+
+    // Verify v1 serves traffic.
+    let fetch_tag = |addr: SocketAddr| async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /who HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        resp
+    };
+    assert!(fetch_tag(public).await.ends_with("v1"));
+
+    // Trigger warm handover from v1 -> v2.
+    let output = Command::new(v2_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "handover", "--home"])
+        .arg(dir)
+        .arg("--binary")
+        .arg(v2_dir.join("hexu-server"))
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["previousPid"], old_pid);
+    let new_pid = reply["newPid"].as_u64().unwrap() as u32;
+    assert_ne!(new_pid, old_pid);
+
+    // Old gateway exits cleanly with code 0.
+    let old_status = timeout(LIMIT, old_child.wait()).await.unwrap().unwrap();
+    assert!(old_status.success(), "{old_status:?}");
+
+    // Same public socket now serves v2 with zero EADDRINUSE / ECONNREFUSED.
+    assert!(fetch_tag(public).await.ends_with("v2"));
+
+    // Verify systemd notify received MAINPID=<new_pid>.
+    let mut datagrams = Vec::new();
+    let mut buf = [0u8; 256];
+    while let Ok(n) = notify_rx.recv(&mut buf) {
+        datagrams.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+    }
+    assert!(
+        datagrams
+            .iter()
+            .any(|d| d.contains(&format!("MAINPID={new_pid}"))),
+        "expected MAINPID={new_pid} in {datagrams:?}"
+    );
+
+    // Clean up v2 gateway.
+    kill_process(Pid::from_raw(new_pid as i32).unwrap(), Signal::TERM).unwrap();
+}
+
+#[tokio::test]
+async fn warm_handover_rolls_back_with_zero_downtime_when_replacement_crashes() {
+    let server = Server::start().await;
+    server.ready().await;
+    let dir = server.home.path();
+    let _ = read(&dir.join("handover.json")).await;
+
+    // Keep an active client connected throughout the failed handover.
+    let mut live_client = TcpStream::connect(server.public).await.unwrap();
+    let (mut live_worker, _) = timeout(LIMIT, server.backend.accept()).await.unwrap().unwrap();
+
+    // Inject a broken replacement binary that crashes immediately.
+    let broken = dir.join("broken-hexu-server");
+    script(&broken, "echo 'simulated startup crash' >&2; exit 42");
+
+    let output = command(dir)
+        .args(["daemon", "handover", "--home"])
+        .arg(dir)
+        .arg("--binary")
+        .arg(&broken)
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["rolledBack"], true);
+    assert_eq!(reply["activePid"], server.child.id().unwrap());
+
+    // Existing connection is completely unaffected (0 dropped connections).
+    live_client.write_all(b"alive").await.unwrap();
+    let mut buf = [0u8; 5];
+    live_worker.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"alive");
+    live_worker.write_all(b"still").await.unwrap();
+    live_client.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"still");
+
+    server.stop(Signal::TERM).await;
+}

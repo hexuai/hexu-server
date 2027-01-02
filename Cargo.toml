@@ -29,7 +29,7 @@ url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "process", "signal", "time", "sync", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "net", "fs"] }
 
 [profile.release]
 lto = "thin"
