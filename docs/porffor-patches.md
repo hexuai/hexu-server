@@ -1,6 +1,6 @@
 # Porffor patches reference
 
-Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../porffor/patches) (24), [patches/porffor-node-modules](../porffor/node-modules-patches) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
+Pins [porffor-revision](../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../porffor/patches) (25), [patches/porffor-node-modules](../porffor/node-modules-patches) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
 
 ## Upstream PR rules (`CanadaHonk/porffor`)
 
@@ -34,6 +34,7 @@ Alpha 28 notes/benches: [porffor-upstream.md](https://github.com/hexuai/hexu/blo
 [36](#36-codegen-do-not-resolve-shadowed-or-unscoped-call-return-types) (Codegen; Ready; `make porffor-call-return-type-check`, `make porffor-standard-client-check`),
 [37](#37-builtins-hash-bigint-keys-by-value-in-collections) (Builtins; Ready; `make porffor-node-parity-check`, `make porffor-standard-client-check`),
 [38](#38-gc-throw-rangeerror-on-span-exhaustion) (GC OOM; Open issue; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts)),
+[39](#39-compiler-size-flags-for-cold-compilation-units) (Compiler size flags; Downstream; `make daemon`, `make dist`),
 [40](#40-gc-mark-builtin-object-roots-as-objects) (GC roots; Ready; `make porffor-gc-root-type-check`),
 [41](#41-gc-check-block-kind-and-extent-before-tracing) (GC tracing; Ready; `make porffor-gc-root-type-check`),
 [42](#42-codegen-keep-loop-captures-with-their-function) (Codegen; Ready; `make porffor-loop-closure-check`),
@@ -166,6 +167,12 @@ Upstream: Ready post-`1822edd`; regen `builtins_precompiled.js`, run `test262` `
 Repro: allocate `ArrayBuffer` spans in `try/catch` past `PORF_HEAP_LIMIT`; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts).
 Upstream: Open issue; rebase past `1822edd` without `33`; audit C `porf_alloc` callers across `longjmp`, replace `msgId = 0`, align `exit(1)` vs `abort()` + `stderr` logging.
 
+### `39`: compiler: size flags for cold compilation units
+
+[39](../porffor/patches/39-compiler-size-flags.patch) (`compiler/index.js`): applies `-fvisibility=hidden` on non-Windows release builds and compiles cold polyfill, thunk trampoline, protocol, syntax highlight, provider, plugin, and third-party units with `-Oz` while keeping hot `zod` v4 core/classic and core server units at the base optimization level.
+Check: `make daemon`, `make dist`.
+Upstream: Downstream only.
+
 ### `40`: gc: mark builtin object roots as objects
 
 [40](../porffor/patches/40-gc-mark-builtin-object-roots-as-objects.patch) (`compiler/render.js`): marks every `getptr_*` root as an object. The root's type came from a function name lookup that included user functions, so a method or named function expression called `performance` or `Math` made the collector read that builtin object as a function. Its header (flags, prototype type, shape ID) became a closure address, and this root no longer kept its properties alive. TypeScript's exports have such a `performance` function: `hexu-paseo-plugin-compiler` read a path string as a closure environment with `0x656d6f68` ("home") slots and died with `SIGSEGV`.
@@ -192,6 +199,6 @@ Applied to `paseo/node_modules/` by `make patches` after `make porffor-deps`.
 
 ### `bcryptjs-cipher` (dependency patch)
 
-[bcryptjs-cipher.patch](../porffor/node-modules-patches/bcryptjs-cipher.patch) (`paseo/node_modules/bcryptjs/index.js`): Blowfish `_encipher` Feistel rounds in inline u32 C (`Porffor.c`) under Porffor (`process.versions?.v8 === "0.0.0"`); salt/cost/password/verify stay JS (pure-JS cost-12 bcrypt took 8–35 s, missing CLI auth deadlines).
+[bcryptjs-cipher.patch](../porffor/node-modules-patches/bcryptjs-cipher.patch) (`paseo/node_modules/bcryptjs/index.js`): Blowfish `_encipher` Feistel rounds in inline u32 C (`Porffor.c`) under Porffor (`process.versions?.v8 === "0.0.0"`); salt/cost/password/verify stay JS (pure-JS cost-12 bcrypt took 8 to 35 s, missing CLI auth deadlines).
 Check: `make porffor-bcrypt-check` ([smoke](../porffor/smoke/bcrypt-smoke.mjs)).
 Upstream: Downstream only.
