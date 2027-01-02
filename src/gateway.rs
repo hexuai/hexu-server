@@ -265,6 +265,10 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
         let remaining_ms = warm_deadline_at
             .saturating_duration_since(Instant::now())
             .as_millis() as u64;
+        if legacy_endpoint.is_none() {
+            legacy_endpoint = backend.endpoint().ok();
+        }
+        let probe = legacy_endpoint;
         tokio::select! {
             status = backend.wait() => {
                 let code = status.map(exit_code).unwrap_or(1);
@@ -307,16 +311,11 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
             }
             // Fallback for older/mock backends without push notification: single-shot HTTP wait.
             fallback = async {
-                if let Some(addr) = legacy_endpoint {
+                if let Some(addr) = probe {
                     let res = B::warm_ready(addr, token, remaining_ms.max(1_000)).await;
                     if res.is_err() {
                         sleep(Duration::from_millis(50)).await;
                     }
-                    return Some(res);
-                }
-                if let Ok(addr) = backend.endpoint() {
-                    legacy_endpoint = Some(addr);
-                    let res = B::warm_ready(addr, token, remaining_ms.max(1_000)).await;
                     return Some(res);
                 }
                 sleep(endpoint_backoff).await;
