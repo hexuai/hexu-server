@@ -6,6 +6,7 @@ use crate::{
     },
     systemd,
 };
+use hexu_server::traffic::TrafficMetrics;
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::os::fd::AsFd;
@@ -14,6 +15,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     process::{ExitStatus, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
@@ -35,12 +37,31 @@ const DEFAULT_HANDOVER_TIMEOUT_MS: u64 = 120_000;
 const HANDOVER_CUTOVER_TIMEOUT: Duration = Duration::from_secs(25);
 const HANDOVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-async fn forward(mut client: TcpStream, endpoint: SocketAddr) -> io::Result<()> {
+async fn forward(
+    mut client: TcpStream,
+    endpoint: SocketAddr,
+    metrics: Arc<TrafficMetrics>,
+) -> io::Result<()> {
+    let _guard = metrics.track_connection();
     client.set_nodelay(true)?;
-    let mut upstream = TcpStream::connect(endpoint).await?;
+    let mut upstream = match TcpStream::connect(endpoint).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            metrics.record_connection_failure();
+            return Err(err);
+        }
+    };
     upstream.set_nodelay(true)?;
-    copy_bidirectional_with_sizes(&mut client, &mut upstream, BUFFER, BUFFER).await?;
-    Ok(())
+    match copy_bidirectional_with_sizes(&mut client, &mut upstream, BUFFER, BUFFER).await {
+        Ok((to_upstream, to_client)) => {
+            metrics.record_bidirectional_bytes(to_upstream, to_client);
+            Ok(())
+        }
+        Err(err) => {
+            metrics.record_connection_failure();
+            Err(err)
+        }
+    }
 }
 
 fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
@@ -462,6 +483,7 @@ pub async fn run<B: Backend<Config = Launch>>(
         };
 
     let mut connections = JoinSet::new();
+    let traffic_metrics = Arc::new(TrafficMetrics::new());
     let deadline = sleep(Duration::from_secs(600));
     tokio::pin!(deadline);
     let mut handover_fsm = HandoverFsm::new(HandoverCapabilities::detect());
@@ -750,7 +772,11 @@ pub async fn run<B: Backend<Config = Launch>>(
                 match accepted {
                     Ok((client, _)) => {
                         if let Ok(endpoint) = backend.endpoint() {
-                            connections.spawn(forward(client, endpoint));
+                            connections.spawn(forward(
+                                client,
+                                endpoint,
+                                Arc::clone(&traffic_metrics),
+                            ));
                         }
                     }
                     Err(e) => {
