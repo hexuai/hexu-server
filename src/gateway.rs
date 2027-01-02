@@ -171,6 +171,7 @@ enum CommitResolution {
     Committed {
         receipt: CommitReceipt,
         resolved_via_receipt: bool,
+        readiness_error: Option<String>,
     },
     Superseded(CommitReceipt),
     NotCommitted {
@@ -205,23 +206,35 @@ async fn resolve_commit_outcome(
             predecessor_cas_version,
             expected_pid,
         ) {
-            CommitReceiptMatch::Matched(receipt) => {
-                // Verify the replacement's control server is live at the committed epoch.
+            Ok(CommitReceiptMatch::Matched(receipt)) => {
+                // Control is published only after backend activation completes.
+                let mut ready = false;
                 if let Ok(record) = handover::read_record(home)
                     && record.pid == expected_pid
                     && record.handover_epoch == target_epoch
+                    && record.candidate_id.as_deref() == Some(expected_candidate_id)
                 {
-                    let _ = handover::ping_control(&record, Duration::from_millis(500)).await;
+                    ready = handover::ping_control(&record, Duration::from_millis(500))
+                        .await
+                        .is_ok();
                 }
-                return CommitResolution::Committed {
-                    receipt,
-                    resolved_via_receipt: true,
-                };
+                if ready
+                    || Instant::now() >= deadline
+                    || matches!(standby_child.try_wait(), Ok(Some(_)))
+                {
+                    return CommitResolution::Committed {
+                        receipt,
+                        resolved_via_receipt: true,
+                        readiness_error: (!ready).then(|| {
+                            "ownership committed; replacement readiness unconfirmed".into()
+                        }),
+                    };
+                }
             }
-            CommitReceiptMatch::Superseded(receipt) => {
+            Ok(CommitReceiptMatch::Superseded(receipt)) => {
                 return CommitResolution::Superseded(receipt);
             }
-            CommitReceiptMatch::Aborted(fence) => {
+            Ok(CommitReceiptMatch::Aborted(fence)) => {
                 return CommitResolution::NotCommitted {
                     reason: format!(
                         "handover invalidated by durable abort fence (casVersion {})",
@@ -230,7 +243,7 @@ async fn resolve_commit_outcome(
                     abort_fence_cas: Some(fence.cas_version),
                 };
             }
-            CommitReceiptMatch::Claiming(_) | CommitReceiptMatch::NotCommitted => {}
+            Ok(CommitReceiptMatch::Claiming(_) | CommitReceiptMatch::NotCommitted) | Err(_) => {}
         }
 
         if let Ok(Some(status)) = standby_child.try_wait() {
@@ -263,6 +276,7 @@ async fn resolve_commit_outcome(
         Ok(AbortFenceOutcome::AlreadyCommitted(receipt)) => CommitResolution::Committed {
             receipt,
             resolved_via_receipt: true,
+            readiness_error: Some("ownership committed; replacement readiness unconfirmed".into()),
         },
         Ok(AbortFenceOutcome::ClaimNotCommitted(receipt)) => CommitResolution::NotCommitted {
             reason: exit_reason.unwrap_or_else(|| {
@@ -445,7 +459,7 @@ async fn connect_transfer(endpoint: &str) -> io::Result<ControlPeer> {
     }
 }
 
-/// Boots in warm-standby mode, warms backend + plugins, receives listener fd + fenced
+/// Boots a standby backend, receives the listener fd and fenced
 /// `(handoverEpoch, candidateId, predecessorCasVersion)`, wins atomic durable CAS BEFORE
 /// activating backend, and acknowledges cutover.
 async fn boot_warm_standby<B: Backend<Config = Launch>>(
@@ -461,6 +475,12 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
     u64,
     Option<String>,
 )> {
+    if listen.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "warm handover requires a gateway-managed TCP listener; a cold restart is required",
+        ));
+    }
     let warm_start = Instant::now();
     let warm_deadline_at = warm_start + Duration::from_secs(600);
     let ready_server = TransferServer::bind(&config.home, 0).ok();
@@ -648,7 +668,11 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
         CasClaimOutcome::Conflict(existing) => {
             let reason = format!(
                 "CAS conflict for candidate {candidate_id} (expected predecessorCasVersion {predecessor_cas_version}, found {:?})",
-                existing.as_ref().map(|r| (r.cas_version, r.status.as_str(), r.candidate_id.as_str()))
+                existing.as_ref().map(|r| (
+                    r.cas_version,
+                    r.status.as_str(),
+                    r.candidate_id.as_str()
+                ))
             );
             let _ = backend.shutdown().await;
             let _ = handover::send_json_line(
@@ -667,12 +691,33 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
         }
     };
 
-    // Step 2: Activate backend strictly after winning the CAS claim.
+    // Persist committed ownership before the backend can start side effects.
+    let committed_receipt =
+        match handover::finalize_commit_ownership(backend.home(), &claimed_receipt) {
+            Ok(receipt) => receipt,
+            Err(err) => {
+                let _ = backend.shutdown().await;
+                let _ = handover::send_json_line(
+                    &mut xfer,
+                    &json!({
+                        "step": "nack",
+                        "pid": std::process::id(),
+                        "handoverEpoch": handover_epoch,
+                        "candidateId": candidate_id,
+                        "predecessorCasVersion": predecessor_cas_version,
+                        "error": err.to_string(),
+                    }),
+                )
+                .await;
+                return Err(err);
+            }
+        };
+
+    // Wait for backend readiness after ownership has committed.
     if let Err(err) = backend
         .activate(handover_epoch, &candidate_id, predecessor_cas_version)
         .await
     {
-        let _ = handover::fail_claimed_ownership(backend.home(), &claimed_receipt);
         let _ = backend.shutdown().await;
         let _ = handover::send_json_line(
             &mut xfer,
@@ -682,7 +727,7 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
                 "handoverEpoch": handover_epoch,
                 "candidateId": candidate_id,
                 "predecessorCasVersion": predecessor_cas_version,
-                "casVersion": claimed_receipt.cas_version,
+                "casVersion": committed_receipt.cas_version,
                 "error": err.to_string(),
             }),
         )
@@ -698,29 +743,6 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
     )
     .inspect_err(|e| eprintln!("hexu-server: handover control unavailable: {e}"))
     .ok();
-
-    // Step 3: Upgrade durable CAS receipt from `Claiming` -> `Committed` strictly AFTER
-    // backend activation and control bind have completed.
-    let committed_receipt = match handover::finalize_commit_ownership(backend.home(), &claimed_receipt)
-    {
-        Ok(receipt) => receipt,
-        Err(err) => {
-            let _ = backend.shutdown().await;
-            let _ = handover::send_json_line(
-                &mut xfer,
-                &json!({
-                    "step": "nack",
-                    "pid": std::process::id(),
-                    "handoverEpoch": handover_epoch,
-                    "candidateId": candidate_id,
-                    "predecessorCasVersion": predecessor_cas_version,
-                    "error": err.to_string(),
-                }),
-            )
-            .await;
-            return Err(err);
-        }
-    };
 
     // Durable commit receipt is persisted and backend is activated. If writing ACK fails
     // (for example, old gateway's ACK wait already expired and fell through to CAS receipt
@@ -811,14 +833,18 @@ pub async fn run<B: Backend<Config = Launch>>(
             candidate,
         )
     } else {
-        let (epoch, cas_version) = handover::initial_ownership_state(&config.home);
         let listener = listen.map(bind).transpose()?;
         let public = listener.as_ref().map(TcpListener::local_addr).transpose()?;
+        let owner =
+            handover::initial_ownership_state(&config.home, public.map(|addr| addr.to_string()))?;
+        let epoch = owner.owner_epoch;
+        let cas_version = owner.cas_version;
+        let candidate = Some(owner.owner_candidate_id);
         let backend = B::spawn(config, public, false)?;
         let ready = public.is_none();
         let control = if ready {
             systemd::notify_ready();
-            ControlServer::bind(backend.home(), public, epoch, None)
+            ControlServer::bind(backend.home(), public, epoch, candidate.clone())
                 .inspect_err(|e| eprintln!("hexu-server: handover control unavailable: {e}"))
                 .ok()
         } else {
@@ -832,7 +858,7 @@ pub async fn run<B: Backend<Config = Launch>>(
             ready,
             epoch,
             cas_version,
-            None,
+            candidate,
         )
     };
 
@@ -927,6 +953,18 @@ pub async fn run<B: Backend<Config = Launch>>(
                             .await;
                         }
                         Some("handover") => {
+                            if public.is_none() {
+                                let _ = handover::send_json_line(
+                                    &mut peer,
+                                    &json!({
+                                        "ok": false,
+                                        "rolledBack": false,
+                                        "restartRequired": true,
+                                        "error": "warm handover requires a gateway-managed TCP listener; a cold restart is required",
+                                    }),
+                                ).await;
+                                continue;
+                            }
                             let binary = req["binary"]
                                 .as_str()
                                 .filter(|s| !s.is_empty())
@@ -945,7 +983,8 @@ pub async fn run<B: Backend<Config = Launch>>(
                                             &json!({
                                                 "ok": false,
                                                 "state": handover_fsm.state().as_str(),
-                                                "rolledBack": handover_fsm.state() != HandoverState::Degraded,
+                                                "rolledBack": false,
+                                                "busy": handover_fsm.state() != HandoverState::Degraded,
                                                 "restartRequired": handover_fsm.state() == HandoverState::Degraded,
                                                 "activePid": std::process::id(),
                                                 "handoverEpoch": handover_fsm.epoch(),
@@ -1250,21 +1289,22 @@ pub async fn run<B: Backend<Config = Launch>>(
                             warmed.predecessor_cas_version,
                             warmed.new_pid,
                         ) {
-                            CommitReceiptMatch::Matched(receipt) => CommitResolution::Committed {
+                            Ok(CommitReceiptMatch::Matched(receipt)) => CommitResolution::Committed {
                                 receipt,
                                 resolved_via_receipt: false,
+                                readiness_error: None,
                             },
-                            CommitReceiptMatch::Superseded(receipt) => {
+                            Ok(CommitReceiptMatch::Superseded(receipt)) => {
                                 CommitResolution::Superseded(receipt)
                             }
-                            CommitReceiptMatch::Aborted(fence) => CommitResolution::NotCommitted {
+                            Ok(CommitReceiptMatch::Aborted(fence)) => CommitResolution::NotCommitted {
                                 reason: format!(
                                     "handover invalidated by durable abort fence (casVersion {})",
                                     fence.cas_version
                                 ),
                                 abort_fence_cas: Some(fence.cas_version),
                             },
-                            CommitReceiptMatch::Claiming(_) | CommitReceiptMatch::NotCommitted => {
+                            Ok(CommitReceiptMatch::Claiming(_) | CommitReceiptMatch::NotCommitted) | Err(_) => {
                                 resolve_commit_outcome(
                                     backend.home(),
                                     warmed.handover_epoch,
@@ -1304,6 +1344,7 @@ pub async fn run<B: Backend<Config = Launch>>(
                                 CommitResolution::Committed {
                                     receipt,
                                     resolved_via_receipt: true,
+                                    readiness_error: Some(nack_err),
                                 }
                             }
                             Ok(AbortFenceOutcome::ClaimNotCommitted(receipt)) => {
@@ -1319,8 +1360,8 @@ pub async fn run<B: Backend<Config = Launch>>(
                             Ok(AbortFenceOutcome::Superseded(other)) => {
                                 CommitResolution::Superseded(other)
                             }
-                            Err(_) => CommitResolution::NotCommitted {
-                                reason: nack_err,
+                            Err(err) => CommitResolution::NotCommitted {
+                                reason: format!("{nack_err}; failed to persist durable abort fence: {err}"),
                                 abort_fence_cas: None,
                             },
                         }
@@ -1347,7 +1388,31 @@ pub async fn run<B: Backend<Config = Launch>>(
                     CommitResolution::Committed {
                         receipt,
                         resolved_via_receipt,
+                        readiness_error,
                     } => {
+                        drop(listener.take());
+                        drop(control.take());
+                        if let Some(error) = readiness_error {
+                            connections.abort_all();
+                            let _ = handover_fsm.mark_degraded(error.clone());
+                            let _ = handover::send_json_line(
+                                &mut warmed.caller,
+                                &json!({
+                                    "ok": false,
+                                    "state": handover_fsm.state().as_str(),
+                                    "rolledBack": false,
+                                    "restartRequired": true,
+                                    "newPid": receipt.owner_pid,
+                                    "handoverEpoch": receipt.owner_epoch,
+                                    "candidateId": receipt.owner_candidate_id,
+                                    "casVersion": receipt.cas_version,
+                                    "error": error,
+                                }),
+                            ).await;
+                            let _ = backend.shutdown().await;
+                            return Ok(1);
+                        }
+
                         let drain_timeout = handover_drain_timeout();
                         if let Err(err) =
                             handover_fsm.commit_handover(Instant::now(), drain_timeout, &receipt)
@@ -1368,7 +1433,9 @@ pub async fn run<B: Backend<Config = Launch>>(
                                 }),
                             )
                             .await;
-                            continue;
+                            connections.abort_all();
+                            let _ = backend.shutdown().await;
+                            return Ok(1);
                         }
                         let cutover_ms = cutover_start.elapsed().as_millis() as u64;
                         systemd::notify_handover(warmed.new_pid);
@@ -1395,8 +1462,6 @@ pub async fn run<B: Backend<Config = Launch>>(
                         // client connections up to HANDOVER_DRAIN_TIMEOUT BEFORE shutting down
                         // the old backend process, then exit 0.
                         let _ = handover_fsm.begin_draining();
-                        drop(listener.take());
-                        drop(control.take());
                         let drain_wait = handover_fsm.remaining_drain(Instant::now());
                         let _ = timeout(drain_wait, async {
                             while connections.join_next().await.is_some() {}
@@ -1406,6 +1471,9 @@ pub async fn run<B: Backend<Config = Launch>>(
                         return Ok(0);
                     }
                     CommitResolution::Superseded(other) => {
+                        drop(listener.take());
+                        drop(control.take());
+                        connections.abort_all();
                         handover_fsm.advance_cas_version(other.cas_version);
                         let reason = format!(
                             "handover superseded by durable CAS record (casVersion {}, epoch {}, pid {})",
@@ -1427,6 +1495,8 @@ pub async fn run<B: Backend<Config = Launch>>(
                             }),
                         )
                         .await;
+                        let _ = backend.shutdown().await;
+                        return Ok(0);
                     }
                     CommitResolution::NotCommitted {
                         reason,
@@ -1434,9 +1504,13 @@ pub async fn run<B: Backend<Config = Launch>>(
                     } => {
                         if let Some(cas) = abort_fence_cas {
                             handover_fsm.advance_cas_version(cas);
+                            let _ = warmed.standby_child.kill().await;
+                            let _ = warmed.standby_child.wait().await;
+                        } else {
+                            drop(listener.take());
+                            drop(control.take());
+                            connections.abort_all();
                         }
-                        let _ = warmed.standby_child.kill().await;
-                        let _ = warmed.standby_child.wait().await;
                         // Old backend already quiesced (relay/schedules/MCP/WS/TP3/owner.sock
                         // stopped), so never falsely claim rolledBack: true.
                         let _ = handover_fsm.mark_degraded(reason.clone());
@@ -1456,6 +1530,10 @@ pub async fn run<B: Backend<Config = Launch>>(
                             }),
                         )
                         .await;
+                        if abort_fence_cas.is_none() {
+                            let _ = backend.shutdown().await;
+                            return Ok(1);
+                        }
                     }
                 }
             }

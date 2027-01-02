@@ -274,6 +274,43 @@ impl PaseoBackend {
     }
 }
 
+fn require_handover_ack(
+    code: u16,
+    body: &[u8],
+    positive_field: &str,
+    epoch: u64,
+    candidate_id: &str,
+    predecessor_cas: u64,
+) -> io::Result<()> {
+    if code == 404 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "backend lacks warm handover support; a cold restart is required",
+        ));
+    }
+    if code != 200 {
+        return Err(io::Error::other(format!(
+            "{positive_field} acknowledgement failed (HTTP {code}): {}",
+            String::from_utf8_lossy(body).trim()
+        )));
+    }
+    let ack: Value = serde_json::from_slice(body)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if ack[positive_field].as_bool() != Some(true)
+        || ack["handoverEpoch"].as_u64() != Some(epoch)
+        || ack["candidateId"].as_str() != Some(candidate_id)
+        || ack["predecessorCasVersion"].as_u64() != Some(predecessor_cas)
+        || (positive_field == "activated"
+            && ack["casVersion"].as_u64() != predecessor_cas.checked_add(1))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid {positive_field} acknowledgement"),
+        ));
+    }
+    Ok(())
+}
+
 impl Backend for PaseoBackend {
     type Config = Launch;
 
@@ -365,22 +402,16 @@ impl Backend for PaseoBackend {
     }
 
     async fn warm_status(endpoint: SocketAddr, token: &str) -> io::Result<WarmStatus> {
-        let (code, body) = internal_http_request(
-            endpoint,
-            "GET",
-            "/api/internal/warm-status",
-            token,
-            &[],
-        )
-        .await?;
+        let (code, body) =
+            internal_http_request(endpoint, "GET", "/api/internal/warm-status", token, &[]).await?;
         if code == 404 {
-            // Backwards compatibility with older or mock backends without warm-status.
-            Self::health_check(endpoint).await?;
             return Ok(WarmStatus {
-                ready: true,
-                fatal: false,
-                error: None,
-                plugins_ready: true,
+                ready: false,
+                fatal: true,
+                error: Some(
+                    "backend lacks warm handover support; a cold restart is required".into(),
+                ),
+                plugins_ready: false,
             });
         }
         let val: Value = serde_json::from_slice(&body)
@@ -428,9 +459,6 @@ impl Backend for PaseoBackend {
         candidate_id: &str,
         predecessor_cas_version: u64,
     ) -> io::Result<()> {
-        if !self.has_port_file {
-            return Ok(());
-        }
         let endpoint = self.endpoint()?;
         let epoch_str = handover_epoch.to_string();
         let pred_cas_str = predecessor_cas_version.to_string();
@@ -446,25 +474,14 @@ impl Backend for PaseoBackend {
             ],
         )
         .await?;
-        if code == 404 {
-            return Ok(());
-        }
-        if code == 200 {
-            if let Ok(val) = serde_json::from_slice::<Value>(&body)
-                && val["activated"].as_bool() == Some(false)
-            {
-                let msg = val["error"]
-                    .as_str()
-                    .unwrap_or("warm activation returned activated=false");
-                return Err(io::Error::other(format!("warm activation failed: {msg}")));
-            }
-            return Ok(());
-        }
-        let detail = String::from_utf8_lossy(&body);
-        Err(io::Error::other(format!(
-            "warm activation failed (HTTP {code}): {}",
-            detail.trim()
-        )))
+        require_handover_ack(
+            code,
+            &body,
+            "activated",
+            handover_epoch,
+            candidate_id,
+            predecessor_cas_version,
+        )
     }
 
     async fn quiesce(
@@ -473,9 +490,6 @@ impl Backend for PaseoBackend {
         candidate_id: &str,
         predecessor_cas_version: u64,
     ) -> io::Result<()> {
-        if !self.has_port_file {
-            return Ok(());
-        }
         let endpoint = self.endpoint()?;
         let epoch_str = handover_epoch.to_string();
         let pred_cas_str = predecessor_cas_version.to_string();
@@ -491,25 +505,14 @@ impl Backend for PaseoBackend {
             ],
         )
         .await?;
-        if code == 404 {
-            return Ok(());
-        }
-        if code == 200 {
-            if let Ok(val) = serde_json::from_slice::<Value>(&body)
-                && val["quiesced"].as_bool() == Some(false)
-            {
-                let msg = val["error"]
-                    .as_str()
-                    .unwrap_or("warm quiesce returned quiesced=false");
-                return Err(io::Error::other(format!("warm quiesce failed: {msg}")));
-            }
-            return Ok(());
-        }
-        let detail = String::from_utf8_lossy(&body);
-        Err(io::Error::other(format!(
-            "warm quiesce failed (HTTP {code}): {}",
-            detail.trim()
-        )))
+        require_handover_ack(
+            code,
+            &body,
+            "quiesced",
+            handover_epoch,
+            candidate_id,
+            predecessor_cas_version,
+        )
     }
 
     fn reload(&self) -> io::Result<()> {
@@ -596,6 +599,35 @@ mod tests {
             assert_eq!(find(vec![pruned.into()]), Some(shipped));
             assert_eq!(find(vec![file("user", program).into()]), None);
             assert_eq!(find(vec![program.into()]), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod handover_ack_tests {
+    use super::*;
+
+    #[test]
+    fn requires_positive_exact_ack() {
+        let ack = serde_json::json!({
+            "activated": true, "quiesced": true, "handoverEpoch": 7,
+            "candidateId": "winner", "predecessorCasVersion": 3, "casVersion": 4,
+        });
+        for field in ["activated", "quiesced"] {
+            let check = |code, body: &[u8]| require_handover_ack(code, body, field, 7, "winner", 3);
+            assert!(check(200, ack.to_string().as_bytes()).is_ok());
+            assert!(check(404, ack.to_string().as_bytes()).is_err());
+            assert!(check(200, b"broken json").is_err());
+            for key in [
+                field,
+                "handoverEpoch",
+                "candidateId",
+                "predecessorCasVersion",
+            ] {
+                let mut wrong = ack.clone();
+                wrong[key] = Value::Null;
+                assert!(check(200, wrong.to_string().as_bytes()).is_err());
+            }
         }
     }
 }

@@ -15,6 +15,39 @@ use tokio::{
 const LIMIT: Duration = Duration::from_secs(5);
 const SERVER: &str = env!("CARGO_BIN_EXE_hexu-server");
 
+fn handover_header<'a>(req: &'a str, name: &str) -> &'a str {
+    req.lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(header, _)| header.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
+        .unwrap()
+}
+
+fn mock_handover_ack(req: &str, response: &str) -> String {
+    let flag = if response.contains(r#"{"activated":true}"#) {
+        "activated"
+    } else if response.contains(r#"{"quiesced":true}"#) {
+        "quiesced"
+    } else {
+        return response.to_owned();
+    };
+    let epoch: u64 = handover_header(req, "X-Hexu-Handover-Epoch")
+        .parse()
+        .unwrap();
+    let candidate = handover_header(req, "X-Hexu-Handover-Candidate");
+    let predecessor: u64 = handover_header(req, "X-Hexu-Handover-Predecessor-Cas")
+        .parse()
+        .unwrap();
+    let ack = serde_json::json!({
+        flag: true,
+        "handoverEpoch": epoch,
+        "candidateId": candidate,
+        "predecessorCasVersion": predecessor,
+        "casVersion": predecessor + 1,
+    });
+    format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{ack}")
+}
+
 fn script(path: &Path, code: &str) {
     fs::write(path, format!("#!/bin/sh\n{code}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -632,11 +665,13 @@ async fn warm_handover_transfers_listener_fd_and_notifies_systemd() {
     let v2_port = v2_backend.local_addr().unwrap().port();
 
     let spawn_mock_worker = |listener: TcpListener, tag: &'static str| {
+        let receipt_path = dir.join("handover-commit.json");
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
+                let receipt_path = receipt_path.clone();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let Ok(n) = sock.read(&mut buf).await else {
@@ -648,15 +683,29 @@ async fn warm_handover_transfers_listener_fd_and_notifies_systemd() {
                     {
                         r#"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"ready":true,"standby":true,"activated":false,"fatal":false,"plugins":{"ready":true}}"#.replace("\\r\\n", "\r\n")
                     } else if req.starts_with("POST /api/internal/warm-activate ") {
+                        let receipt: serde_json::Value =
+                            serde_json::from_slice(&fs::read(receipt_path).unwrap()).unwrap();
+                        assert_eq!(receipt["status"], "committed");
+                        assert_eq!(
+                            receipt["candidateId"],
+                            handover_header(&req, "X-Hexu-Handover-Candidate")
+                        );
+
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":true}".to_owned()
                     } else if req.starts_with("POST /api/internal/warm-quiesce ") {
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":true}".to_owned()
                     } else if req.starts_with("GET /api/health ") {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .to_owned()
                     } else {
-                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{tag}", tag.len())
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{tag}",
+                            tag.len()
+                        )
                     };
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock
+                        .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                        .await;
                 });
             }
         })
@@ -817,6 +866,45 @@ async fn warm_handover_rolls_back_with_zero_downtime_when_replacement_crashes() 
 }
 
 #[tokio::test]
+async fn concurrent_handover_reports_busy_without_rollback() {
+    let server = Server::start().await;
+    server.ready().await;
+    let dir = server.home.path();
+    let _ = read(&dir.join("handover.json")).await;
+    let slow = dir.join("slow-hexu-server");
+    script(
+        &slow,
+        "echo warming > started; while [ ! -f release ]; do sleep 0.02; done; exit 42",
+    );
+    let first = command(dir)
+        .args(["daemon", "handover", "--binary"])
+        .arg(&slow)
+        .arg("--json")
+        .spawn()
+        .unwrap();
+    let _ = read(&dir.join("started")).await;
+    let output = command(dir)
+        .args(["daemon", "handover", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["state"], "warming");
+    assert_eq!(reply["busy"], true);
+    assert_eq!(reply["rolledBack"], false);
+    fs::write(dir.join("release"), "").unwrap();
+    assert!(
+        !timeout(LIMIT, first.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+            .success()
+    );
+    server.stop(Signal::TERM).await;
+}
+
+#[tokio::test]
 async fn warm_handover_propagates_quiesce_error_and_marks_degraded_without_activating_standby() {
     use std::sync::{
         Arc,
@@ -855,7 +943,9 @@ async fn warm_handover_propagates_quiesce_error_and_marks_degraded_without_activ
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -882,7 +972,9 @@ async fn warm_handover_propagates_quiesce_error_and_marks_degraded_without_activ
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -941,14 +1033,15 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
     assert_eq!(reply["rolledBack"], false);
     assert_eq!(reply["restartRequired"], true);
     assert!(
-        reply["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("quiesce"),
+        reply["error"].as_str().unwrap_or("").contains("quiesce"),
         "{reply}"
     );
     assert_eq!(v2_activations.load(Ordering::SeqCst), 0);
-    assert!(!dir.join("handover-commit.json").exists());
+    let owner: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("handover-commit.json")).unwrap()).unwrap();
+    assert_eq!(owner["status"], "committed");
+    assert_eq!(owner["ownerPid"], old_child.id().unwrap());
+    assert_eq!(owner["casVersion"], 1);
 
     kill_process(
         Pid::from_raw(old_child.id().unwrap() as i32).unwrap(),
@@ -990,7 +1083,9 @@ async fn warm_handover_resolves_missed_ack_via_durable_commit_receipt_and_epoch(
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -1018,7 +1113,9 @@ async fn warm_handover_resolves_missed_ack_via_durable_commit_receipt_and_epoch(
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -1144,7 +1241,9 @@ async fn warm_handover_drains_inflight_connections_before_shutting_down_old_back
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -1169,7 +1268,9 @@ async fn warm_handover_drains_inflight_connections_before_shutting_down_old_back
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -1261,6 +1362,15 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
 
 #[tokio::test]
 async fn warm_handover_post_quiesce_activation_failure_reports_degraded_not_rolled_back() {
+    assert_retirement_after_cutover(false).await;
+}
+
+#[tokio::test]
+async fn superseded_gateway_retires_and_closes_public_listener() {
+    assert_retirement_after_cutover(true).await;
+}
+
+async fn assert_retirement_after_cutover(superseded: bool) {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
     let v1_dir = dir.join("v1");
@@ -1273,11 +1383,13 @@ async fn warm_handover_post_quiesce_activation_failure_reports_degraded_not_roll
     let v2_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let v2_port = v2_backend.local_addr().unwrap().port();
 
+    let receipt_path = dir.join("handover-commit.json");
     let _t1 = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = v1_backend.accept().await else {
                 break;
             };
+            let receipt_path = receipt_path.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 2048];
                 let Ok(n) = sock.read(&mut buf).await else {
@@ -1285,13 +1397,31 @@ async fn warm_handover_post_quiesce_activation_failure_reports_degraded_not_roll
                 };
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let resp = if req.starts_with("POST /api/internal/warm-quiesce ") {
+                    if superseded {
+                        let predecessor: u64 =
+                            handover_header(&req, "X-Hexu-Handover-Predecessor-Cas")
+                                .parse()
+                                .unwrap();
+                        let epoch: u64 = handover_header(&req, "X-Hexu-Handover-Epoch")
+                            .parse()
+                            .unwrap();
+                        let other = serde_json::json!({
+                            "status": "committed", "handoverEpoch": epoch, "candidateId": "other",
+                            "casVersion": predecessor + 1, "predecessorCasVersion": predecessor,
+                            "ownerEpoch": epoch, "ownerCandidateId": "other", "ownerPid": 12345,
+                        });
+                        fs::write(receipt_path, other.to_string()).unwrap();
+                    }
+
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":true}"
                 } else if req.starts_with("GET /api/health ") {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -1317,7 +1447,9 @@ async fn warm_handover_post_quiesce_activation_failure_reports_degraded_not_roll
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
                 };
-                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock
+                    .write_all(mock_handover_ack(&req, resp.as_ref()).as_bytes())
+                    .await;
             });
         }
     });
@@ -1352,7 +1484,7 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let _ = read(&v1_dir.join("public")).await;
+    let public: SocketAddr = read(&v1_dir.join("public")).await.trim().parse().unwrap();
     let _ = read(&dir.join("handover.json")).await;
 
     let output = Command::new(v2_dir.join("hexu-server"))
@@ -1375,17 +1507,26 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
     assert_eq!(reply["state"], "degraded");
     assert_eq!(reply["rolledBack"], false);
     assert_eq!(reply["restartRequired"], true);
-    // Standby claimed CAS then marked it "aborted" when backend.activate() failed;
-    // old owner never treats it as committed and never claims rolledBack: true.
+    // Ownership remains committed even though the replacement did not become ready.
     let receipt: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("handover-commit.json")).unwrap()).unwrap();
-    assert_eq!(receipt["status"], "aborted");
-    assert!(reply["error"].as_str().unwrap_or("").contains("owner.sock bind failed") || reply["error"].as_str().unwrap_or("").contains("warm activation failed"), "{reply}");
-
-    kill_process(
-        Pid::from_raw(old_child.id().unwrap() as i32).unwrap(),
-        Signal::TERM,
-    )
-    .unwrap();
-    let _ = timeout(LIMIT, old_child.wait()).await;
+    assert_eq!(receipt["status"], "committed");
+    let status = timeout(LIMIT, old_child.wait()).await.unwrap().unwrap();
+    if superseded {
+        assert!(
+            reply["error"].as_str().unwrap().contains("superseded"),
+            "{reply}"
+        );
+        assert!(status.success());
+    } else {
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap()
+                .contains("owner.sock bind failed"),
+            "{reply}"
+        );
+        assert_eq!(status.code(), Some(1));
+    }
+    assert!(TcpStream::connect(public).await.is_err());
 }
