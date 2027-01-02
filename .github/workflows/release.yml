@@ -25,7 +25,7 @@ env:
   HEXU_SERVER_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
   # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
   # a commit of hexuai/hexu-paseo 0.23.3-hexu, one of hexuai/hexu main, and a transcribe.cpp release.
-  HEXU_PASEO_COMMIT: e8c67eefab5cf59016151e44e8f7ef0a47cb7988
+  HEXU_PASEO_COMMIT: 800180a10d3d392192e95f89aa28003e3918623e
   HEXU_PLUGINS_COMMIT: 98e050e70419328f4d1ca52f836fa62a92dd0ae4
   TRANSCRIBE_TAG: v0.6.0
 
