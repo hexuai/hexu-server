@@ -108,6 +108,8 @@ jobs:
       - name: Prepare the daemon with the gateway adapter
         working-directory: .deps/hexu-paseo
         run: |
+          make -C "$GITHUB_WORKSPACE" backend-protocol-patch
+          node "$GITHUB_WORKSPACE/scripts/stage-gateway.ts" "$PWD"
           git apply --ignore-space-change "$GITHUB_WORKSPACE/porffor/gateway.patch"
           ONNXRUNTIME_NODE_INSTALL=skip node scripts/npm-retry.mjs ci --include-workspace-root \
             --workspace=@getpaseo/protocol --workspace=@getpaseo/relay \

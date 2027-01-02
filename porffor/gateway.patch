@@ -10,17 +10,6 @@ index b6fa277..dfdc565 100644
 -      args: native ? [] : [...sourceLoaderExecArgv(entry), entry],
 +      args: native ? ["daemon", "run"] : [...sourceLoaderExecArgv(entry), entry],
        env: process.env,
-diff --git a/packages/protocol/src/messages.ts b/packages/protocol/src/messages.ts
---- a/packages/protocol/src/messages.ts
-+++ b/packages/protocol/src/messages.ts
-@@ -5042,6 +5042,7 @@
-     serverId: z.string().trim().min(1),
-     hostname: ServerInfoHostnameSchema.optional(),
-     version: ServerInfoVersionSchema.optional(),
-+    hexuTag: z.string().optional(),
-     // Best-effort machine kind detected by the daemon (e.g. "laptop", "mini", "cloud").
-     // Loose string so unknown future kinds stay parseable across versions.
-     machineKind: z.string().nullable().optional(),
 diff --git a/packages/server/scripts/supervisor-entrypoint.ts b/packages/server/scripts/supervisor-entrypoint.ts
 index 9478f06..6e1ae34 100644
 --- a/packages/server/scripts/supervisor-entrypoint.ts
