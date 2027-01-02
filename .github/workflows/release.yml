@@ -26,7 +26,7 @@ env:
   # What every release is built from, so a rebuilt tag gets the same backend, plugins and speech library:
   # a commit of hexuai/hexu-paseo 0.23.3-hexu, one of hexuai/hexu main, and a transcribe.cpp release.
   HEXU_PASEO_COMMIT: 88f73553a1d66e48cddd9124130785770e84a77a
-  HEXU_PLUGINS_COMMIT: 98e050e70419328f4d1ca52f836fa62a92dd0ae4
+  HEXU_PLUGINS_COMMIT: 6dfa36b96202564811de9a01171041b7627ffe88
   TRANSCRIBE_TAG: v0.6.0
 
 permissions:
