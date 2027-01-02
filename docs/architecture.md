@@ -11,7 +11,7 @@ Hexu 1.0 puts a standalone Tokio gateway between Hexu clients and the active bac
 - [Self-extracting release](#self-extracting-release)
 - [Bundle ownership](#bundle-ownership)
 - [Native backend packaging](#native-backend-packaging)
-- [Planned v1.1+ gateway services](#planned-v11-gateway-services)
+- [Connection ownership](#connection-ownership)
 
 ## v1.0 transparent forwarding
 
@@ -123,25 +123,11 @@ Linux releases compile the Paseo programs against musl using Zig. The build veri
 
 See the [Hexu project architecture](https://github.com/hexuai/hexu/blob/main/docs/architecture.md) for repository ownership and the [development guide](development.md) for local builds.
 
-## Planned v1.1+ gateway services
+## Connection ownership
 
-The Rust gateway will take over Paseo E2E handshake and encryption termination, pairing, and admission while reusing existing `~/.paseo/daemon-keypair.json` and `server-id` so paired clients reconnect without re-pairing. The private hop to `hexu-paseo` will carry plaintext over access-controlled local IPC (`0600` Unix socket, restricted named pipe, or shared-memory ring).
+The managed service includes both the gateway and the Paseo worker. The gateway forwards loopback TCP to the worker and controls its lifecycle. The worker opens the configured outbound Paseo relay connection, authenticates paired clients and handles their sessions. A paired device can reach this service without exposing port 6767.
 
-```mermaid
-flowchart LR
-    Clients["Paired clients"] <-->|Paseo E2E channel| Gateway["hexu-server handshake, admission, and E2E termination"]
-    Clients <-->|Paired relay| Relay["relay.paseo.sh"]
-    Relay <-->|Paseo E2E channel| Gateway
-    Identity["Existing daemon keypair and server ID"] --> Gateway
-    Gateway <--> Bus["Unified event bus and backend routing"]
-    Bus <-->|Private, unencrypted IPC| Paseo["hexu-paseo"]
-    Bus <--> Other["Native Rust backends and alternative harnesses"]
-    Bus -->|Opt-in recording| Recorder["Built-in Parquet sink"]
-    Recorder --> Writer["hexu-parquet"]
-    Bus <--> Services["Native plugins and Hexu services"]
-```
-
-The event bus will route decrypted frames and events across backends. The built-in, opt-in Parquet sink will reuse `hexu-parquet` across backends without requiring a TypeScript plugin. See the [platform roadmap](https://github.com/hexuai/hexu/blob/main/docs/roadmap.md) for sequence details.
+Treat pairing and direct forwarding as independent health checks. A configured public origin does not create a relay connection. Any future gateway relay must use separate enrollment so it cannot take over an existing paired route.
 
 ### Listener configuration and projection interface
 
