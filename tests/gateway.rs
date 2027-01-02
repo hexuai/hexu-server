@@ -734,6 +734,21 @@ while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
     assert_eq!(reply["previousPid"], old_pid);
     let new_pid = reply["newPid"].as_u64().unwrap() as u32;
     assert_ne!(new_pid, old_pid);
+    let committed_epoch = reply["handoverEpoch"].as_u64().unwrap();
+    assert!(committed_epoch >= 2);
+    let committed_candidate = reply["candidateId"].as_str().unwrap();
+    assert!(!committed_candidate.is_empty());
+
+    // Durable owner-swap CAS commit receipt must exist and match
+    // (handoverEpoch, candidateId, predecessorCasVersion, casVersion, ownerPid).
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("handover-commit.json")).unwrap()).unwrap();
+    assert_eq!(receipt["status"], "committed");
+    assert_eq!(receipt["handoverEpoch"], committed_epoch);
+    assert_eq!(receipt["candidateId"], committed_candidate);
+    assert_eq!(receipt["predecessorCasVersion"], reply["predecessorCasVersion"]);
+    assert_eq!(receipt["casVersion"], reply["casVersion"]);
+    assert_eq!(receipt["ownerPid"], new_pid);
 
     // Old gateway exits cleanly with code 0.
     let old_status = timeout(LIMIT, old_child.wait()).await.unwrap().unwrap();
@@ -789,7 +804,7 @@ async fn warm_handover_rolls_back_with_zero_downtime_when_replacement_crashes() 
     assert_eq!(reply["rolledBack"], true);
     assert_eq!(reply["activePid"], server.child.id().unwrap());
 
-    // Existing connection is completely unaffected (0 dropped connections).
+    // Pre-commit rollback leaves existing connections completely unaffected.
     live_client.write_all(b"alive").await.unwrap();
     let mut buf = [0u8; 5];
     live_worker.read_exact(&mut buf).await.unwrap();
@@ -799,4 +814,578 @@ async fn warm_handover_rolls_back_with_zero_downtime_when_replacement_crashes() 
     assert_eq!(&buf, b"still");
 
     server.stop(Signal::TERM).await;
+}
+
+#[tokio::test]
+async fn warm_handover_propagates_quiesce_error_and_marks_degraded_without_activating_standby() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let v1_dir = dir.join("v1");
+    let v2_dir = dir.join("v2");
+    fs::create_dir_all(&v1_dir).unwrap();
+    fs::create_dir_all(&v2_dir).unwrap();
+
+    let v1_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v1_port = v1_backend.local_addr().unwrap().port();
+    let v2_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v2_port = v2_backend.local_addr().unwrap().port();
+    let v2_activations = Arc::new(AtomicUsize::new(0));
+    let v2_activations_clone = v2_activations.clone();
+
+    let _t1 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v1_backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("POST /api/internal/warm-quiesce ") {
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":false,\"error\":\"flush disk error\"}"
+                } else if req.starts_with("GET /api/health ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let _t2 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v2_backend.accept().await else {
+                break;
+            };
+            let acts = v2_activations_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /api/internal/warm-status ")
+                    || req.starts_with("GET /api/internal/warm-ready")
+                {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ready\":true,\"standby\":true,\"activated\":false,\"fatal\":false,\"plugins\":{\"ready\":true}}"
+                } else if req.starts_with("POST /api/internal/warm-activate ") {
+                    acts.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":true}"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    for (folder, port) in [(&v1_dir, v1_port), (&v2_dir, v2_port)] {
+        if fs::hard_link(SERVER, folder.join("hexu-server")).is_err() {
+            fs::copy(SERVER, folder.join("hexu-server")).unwrap();
+        }
+        script(
+            &folder.join("hexu-paseo-daemon"),
+            &format!(
+                r#"
+trap 'exit 0' TERM
+echo "{port}" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_GATEWAY_LISTEN" > "{}/public"
+while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
+"#,
+                folder.display()
+            ),
+        );
+    }
+
+    let mut old_child = Command::new(v1_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "run", "--home"])
+        .arg(dir)
+        .args(["--listen", "127.0.0.1:0"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _ = read(&v1_dir.join("public")).await;
+    let _ = read(&dir.join("handover.json")).await;
+
+    let output = Command::new(v2_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "handover", "--home"])
+        .arg(dir)
+        .arg("--binary")
+        .arg(v2_dir.join("hexu-server"))
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["state"], "degraded");
+    assert_eq!(reply["rolledBack"], false);
+    assert_eq!(reply["restartRequired"], true);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("quiesce"),
+        "{reply}"
+    );
+    assert_eq!(v2_activations.load(Ordering::SeqCst), 0);
+    assert!(!dir.join("handover-commit.json").exists());
+
+    kill_process(
+        Pid::from_raw(old_child.id().unwrap() as i32).unwrap(),
+        Signal::TERM,
+    )
+    .unwrap();
+    let _ = timeout(LIMIT, old_child.wait()).await;
+}
+
+#[tokio::test]
+async fn warm_handover_resolves_missed_ack_via_durable_commit_receipt_and_epoch() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let v1_dir = dir.join("v1");
+    let v2_dir = dir.join("v2");
+    fs::create_dir_all(&v1_dir).unwrap();
+    fs::create_dir_all(&v2_dir).unwrap();
+
+    let v1_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v1_port = v1_backend.local_addr().unwrap().port();
+    let v2_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v2_port = v2_backend.local_addr().unwrap().port();
+
+    let _t1 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v1_backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("POST /api/internal/warm-quiesce ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":true}"
+                } else if req.starts_with("GET /api/health ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // v2 activation deliberately exceeds HEXU_HANDOVER_ACK_TIMEOUT_MS (200ms) so the
+    // old gateway misses the direct ACK and must resolve via durable commit receipt + epoch.
+    let _t2 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v2_backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /api/internal/warm-status ")
+                    || req.starts_with("GET /api/internal/warm-ready")
+                {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ready\":true,\"standby\":true,\"activated\":false,\"fatal\":false,\"plugins\":{\"ready\":true}}"
+                } else if req.starts_with("POST /api/internal/warm-activate ") {
+                    sleep(Duration::from_millis(380)).await;
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":true}"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    for (folder, port) in [(&v1_dir, v1_port), (&v2_dir, v2_port)] {
+        if fs::hard_link(SERVER, folder.join("hexu-server")).is_err() {
+            fs::copy(SERVER, folder.join("hexu-server")).unwrap();
+        }
+        script(
+            &folder.join("hexu-paseo-daemon"),
+            &format!(
+                r#"
+trap 'exit 0' TERM
+echo "{port}" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_GATEWAY_LISTEN" > "{}/public"
+while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
+"#,
+                folder.display()
+            ),
+        );
+    }
+
+    let mut old_child = Command::new(v1_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .env("HEXU_HANDOVER_ACK_TIMEOUT_MS", "200")
+        .args(["daemon", "run", "--home"])
+        .arg(dir)
+        .args(["--listen", "127.0.0.1:0"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let public: SocketAddr = read(&v1_dir.join("public")).await.parse().unwrap();
+    let _ = read(&dir.join("handover.json")).await;
+
+    let output = Command::new(v2_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "handover", "--home"])
+        .arg(dir)
+        .arg("--binary")
+        .arg(v2_dir.join("hexu-server"))
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["resolvedViaCommitReceipt"], true);
+    let new_pid = reply["newPid"].as_u64().unwrap() as u32;
+
+    let old_status = timeout(LIMIT, old_child.wait()).await.unwrap().unwrap();
+    assert!(old_status.success(), "{old_status:?}");
+
+    // v2 owns the listener and serves requests cleanly.
+    let mut s = TcpStream::connect(public).await.unwrap();
+    s.write_all(b"GET /who HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).await.unwrap();
+    assert!(resp.ends_with("v2"), "{resp}");
+
+    kill_process(Pid::from_raw(new_pid as i32).unwrap(), Signal::TERM).unwrap();
+}
+
+#[tokio::test]
+async fn warm_handover_drains_inflight_connections_before_shutting_down_old_backend() {
+    use tokio::sync::Notify;
+    use std::sync::Arc;
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let v1_dir = dir.join("v1");
+    let v2_dir = dir.join("v2");
+    fs::create_dir_all(&v1_dir).unwrap();
+    fs::create_dir_all(&v2_dir).unwrap();
+
+    let v1_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v1_port = v1_backend.local_addr().unwrap().port();
+    let v2_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v2_port = v2_backend.local_addr().unwrap().port();
+
+    let slow_entered = Arc::new(Notify::new());
+    let slow_release = Arc::new(Notify::new());
+    let slow_entered_clone = slow_entered.clone();
+    let slow_release_clone = slow_release.clone();
+
+    let _t1 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v1_backend.accept().await else {
+                break;
+            };
+            let entered = slow_entered_clone.clone();
+            let release = slow_release_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /slow ") {
+                    entered.notify_one();
+                    release.notified().await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nslow-ok",
+                        )
+                        .await;
+                    return;
+                }
+                let resp = if req.starts_with("POST /api/internal/warm-quiesce ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":true}"
+                } else if req.starts_with("GET /api/health ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let _t2 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v2_backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /api/internal/warm-status ")
+                    || req.starts_with("GET /api/internal/warm-ready")
+                {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ready\":true,\"standby\":true,\"activated\":false,\"fatal\":false,\"plugins\":{\"ready\":true}}"
+                } else if req.starts_with("POST /api/internal/warm-activate ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":true}"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    for (folder, port) in [(&v1_dir, v1_port), (&v2_dir, v2_port)] {
+        if fs::hard_link(SERVER, folder.join("hexu-server")).is_err() {
+            fs::copy(SERVER, folder.join("hexu-server")).unwrap();
+        }
+        script(
+            &folder.join("hexu-paseo-daemon"),
+            &format!(
+                r#"
+trap 'echo stopped > "{0}/stopped"; exit 0' TERM
+echo "{port}" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_GATEWAY_LISTEN" > "{0}/public"
+while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
+"#,
+                folder.display()
+            ),
+        );
+    }
+
+    let mut old_child = Command::new(v1_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .env("HEXU_HANDOVER_DRAIN_TIMEOUT_MS", "3000")
+        .args(["daemon", "run", "--home"])
+        .arg(dir)
+        .args(["--listen", "127.0.0.1:0"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let public: SocketAddr = read(&v1_dir.join("public")).await.parse().unwrap();
+    let _ = read(&dir.join("handover.json")).await;
+
+    // Start an in-flight request against v1 BEFORE handover.
+    let mut slow_client = TcpStream::connect(public).await.unwrap();
+    slow_client
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    timeout(LIMIT, slow_entered.notified()).await.unwrap();
+
+    // Commit warm handover while /slow is still in flight.
+    let output = Command::new(v2_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "handover", "--home"])
+        .arg(dir)
+        .arg("--binary")
+        .arg(v2_dir.join("hexu-server"))
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    let new_pid = reply["newPid"].as_u64().unwrap() as u32;
+
+    // While /slow is still draining, old backend MUST NOT have received SIGTERM yet!
+    sleep(Duration::from_millis(150)).await;
+    assert!(
+        !v1_dir.join("stopped").exists(),
+        "old backend shut down BEFORE in-flight draining connection finished"
+    );
+
+    // Release /slow; client must receive the full response, THEN old backend shuts down.
+    slow_release.notify_one();
+    let mut slow_resp = String::new();
+    timeout(LIMIT, slow_client.read_to_string(&mut slow_resp))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(slow_resp.ends_with("slow-ok"), "{slow_resp}");
+
+    assert_eq!(read(&v1_dir.join("stopped")).await, "stopped");
+    let old_status = timeout(LIMIT, old_child.wait()).await.unwrap().unwrap();
+    assert!(old_status.success(), "{old_status:?}");
+
+    kill_process(Pid::from_raw(new_pid as i32).unwrap(), Signal::TERM).unwrap();
+}
+
+#[tokio::test]
+async fn warm_handover_post_quiesce_activation_failure_reports_degraded_not_rolled_back() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let v1_dir = dir.join("v1");
+    let v2_dir = dir.join("v2");
+    fs::create_dir_all(&v1_dir).unwrap();
+    fs::create_dir_all(&v2_dir).unwrap();
+
+    let v1_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v1_port = v1_backend.local_addr().unwrap().port();
+    let v2_backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v2_port = v2_backend.local_addr().unwrap().port();
+
+    let _t1 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v1_backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("POST /api/internal/warm-quiesce ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"quiesced\":true}"
+                } else if req.starts_with("GET /api/health ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv1"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // v2 warms up cleanly, then fails POST /api/internal/warm-activate AFTER v1 already quiesced.
+    let _t2 = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = v2_backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /api/internal/warm-status ")
+                    || req.starts_with("GET /api/internal/warm-ready")
+                {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ready\":true,\"standby\":true,\"activated\":false,\"fatal\":false,\"plugins\":{\"ready\":true}}"
+                } else if req.starts_with("POST /api/internal/warm-activate ") {
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":false,\"error\":\"owner.sock bind failed\"}"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv2"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    for (folder, port) in [(&v1_dir, v1_port), (&v2_dir, v2_port)] {
+        if fs::hard_link(SERVER, folder.join("hexu-server")).is_err() {
+            fs::copy(SERVER, folder.join("hexu-server")).unwrap();
+        }
+        script(
+            &folder.join("hexu-paseo-daemon"),
+            &format!(
+                r#"
+trap 'exit 0' TERM
+echo "{port}" > "$HEXU_GATEWAY_PORT_FILE"
+echo "$HEXU_GATEWAY_LISTEN" > "{}/public"
+while kill -0 "$HEXU_GATEWAY_PID" 2>/dev/null; do /bin/sleep 0.05; done
+"#,
+                folder.display()
+            ),
+        );
+    }
+
+    let mut old_child = Command::new(v1_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "run", "--home"])
+        .arg(dir)
+        .args(["--listen", "127.0.0.1:0"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _ = read(&v1_dir.join("public")).await;
+    let _ = read(&dir.join("handover.json")).await;
+
+    let output = Command::new(v2_dir.join("hexu-server"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("HEXU_HOME", dir)
+        .env("PASEO_HOME", dir)
+        .env("TMPDIR", dir)
+        .args(["daemon", "handover", "--home"])
+        .arg(dir)
+        .arg("--binary")
+        .arg(v2_dir.join("hexu-server"))
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["state"], "degraded");
+    assert_eq!(reply["rolledBack"], false);
+    assert_eq!(reply["restartRequired"], true);
+    // Standby claimed CAS then marked it "aborted" when backend.activate() failed;
+    // old owner never treats it as committed and never claims rolledBack: true.
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("handover-commit.json")).unwrap()).unwrap();
+    assert_eq!(receipt["status"], "aborted");
+    assert!(reply["error"].as_str().unwrap_or("").contains("owner.sock bind failed") || reply["error"].as_str().unwrap_or("").contains("warm activation failed"), "{reply}");
+
+    kill_process(
+        Pid::from_raw(old_child.id().unwrap() as i32).unwrap(),
+        Signal::TERM,
+    )
+    .unwrap();
+    let _ = timeout(LIMIT, old_child.wait()).await;
 }

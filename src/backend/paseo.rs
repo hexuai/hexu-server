@@ -217,11 +217,19 @@ async fn internal_http_request(
     method: &str,
     path: &str,
     token: &str,
+    extra_headers: &[(&str, &str)],
 ) -> io::Result<(u16, Vec<u8>)> {
     let mut socket = TcpStream::connect(endpoint).await?;
-    let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nX-Hexu-Handover-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nX-Hexu-Handover-Token: {token}\r\n"
     );
+    for (name, value) in extra_headers {
+        req.push_str(name);
+        req.push_str(": ");
+        req.push_str(value);
+        req.push_str("\r\n");
+    }
+    req.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n");
     socket.write_all(req.as_bytes()).await?;
     let mut raw = Vec::with_capacity(512);
     socket.read_to_end(&mut raw).await?;
@@ -248,6 +256,7 @@ pub struct PaseoBackend {
     pid: Option<u32>,
     home: PathBuf,
     runtime: TempDir,
+    has_port_file: bool,
     handover_token: String,
     log: Option<Watcher>,
 }
@@ -320,6 +329,7 @@ impl Backend for PaseoBackend {
             child,
             home: config.home,
             runtime,
+            has_port_file: public.is_some(),
             handover_token,
             log,
         })
@@ -358,6 +368,7 @@ impl Backend for PaseoBackend {
             "GET",
             "/api/internal/warm-status",
             token,
+            &[],
         )
         .await?;
         if code == 404 {
@@ -391,7 +402,7 @@ impl Backend for PaseoBackend {
     ) -> io::Result<WarmStatus> {
         let clamped = timeout_ms.min(600_000);
         let path = format!("/api/internal/warm-ready?timeoutMs={clamped}");
-        let (code, body) = internal_http_request(endpoint, "GET", &path, token).await?;
+        let (code, body) = internal_http_request(endpoint, "GET", &path, token, &[]).await?;
         if code == 404 {
             return Self::warm_status(endpoint, token).await;
         }
@@ -409,18 +420,42 @@ impl Backend for PaseoBackend {
         })
     }
 
-    async fn activate(&self) -> io::Result<()> {
-        let Ok(endpoint) = self.endpoint() else {
+    async fn activate(
+        &self,
+        handover_epoch: u64,
+        candidate_id: &str,
+        predecessor_cas_version: u64,
+    ) -> io::Result<()> {
+        if !self.has_port_file {
             return Ok(());
-        };
+        }
+        let endpoint = self.endpoint()?;
+        let epoch_str = handover_epoch.to_string();
+        let pred_cas_str = predecessor_cas_version.to_string();
         let (code, body) = internal_http_request(
             endpoint,
             "POST",
             "/api/internal/warm-activate",
             &self.handover_token,
+            &[
+                ("X-Hexu-Handover-Epoch", epoch_str.as_str()),
+                ("X-Hexu-Handover-Candidate", candidate_id),
+                ("X-Hexu-Handover-Predecessor-Cas", pred_cas_str.as_str()),
+            ],
         )
         .await?;
-        if code == 200 || code == 404 {
+        if code == 404 {
+            return Ok(());
+        }
+        if code == 200 {
+            if let Ok(val) = serde_json::from_slice::<Value>(&body)
+                && val["activated"].as_bool() == Some(false)
+            {
+                let msg = val["error"]
+                    .as_str()
+                    .unwrap_or("warm activation returned activated=false");
+                return Err(io::Error::other(format!("warm activation failed: {msg}")));
+            }
             return Ok(());
         }
         let detail = String::from_utf8_lossy(&body);
@@ -430,18 +465,42 @@ impl Backend for PaseoBackend {
         )))
     }
 
-    async fn quiesce(&self) -> io::Result<()> {
-        let Ok(endpoint) = self.endpoint() else {
+    async fn quiesce(
+        &self,
+        handover_epoch: u64,
+        candidate_id: &str,
+        predecessor_cas_version: u64,
+    ) -> io::Result<()> {
+        if !self.has_port_file {
             return Ok(());
-        };
+        }
+        let endpoint = self.endpoint()?;
+        let epoch_str = handover_epoch.to_string();
+        let pred_cas_str = predecessor_cas_version.to_string();
         let (code, body) = internal_http_request(
             endpoint,
             "POST",
             "/api/internal/warm-quiesce",
             &self.handover_token,
+            &[
+                ("X-Hexu-Handover-Epoch", epoch_str.as_str()),
+                ("X-Hexu-Handover-Candidate", candidate_id),
+                ("X-Hexu-Handover-Predecessor-Cas", pred_cas_str.as_str()),
+            ],
         )
         .await?;
-        if code == 200 || code == 404 {
+        if code == 404 {
+            return Ok(());
+        }
+        if code == 200 {
+            if let Ok(val) = serde_json::from_slice::<Value>(&body)
+                && val["quiesced"].as_bool() == Some(false)
+            {
+                let msg = val["error"]
+                    .as_str()
+                    .unwrap_or("warm quiesce returned quiesced=false");
+                return Err(io::Error::other(format!("warm quiesce failed: {msg}")));
+            }
             return Ok(());
         }
         let detail = String::from_utf8_lossy(&body);
