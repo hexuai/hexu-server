@@ -8,7 +8,7 @@ import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
 const ROOT = resolve(import.meta.dir, "..");
 const PLUGINS_ROOT = resolve(process.env.HEXU_PLUGINS_DIR || join(ROOT, "..", "hexu", "plugins"));
 const UI_ROOT = resolve(process.env.HEXU_UI_DIR || join(ROOT, "..", "hexu-ui"));
-const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "sortie", "visual-ask"];
+const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "visual-ask"];
 const hasBoard = existsSync(join(PLUGINS_ROOT, "shared-board", "paseo-plugin.json"));
 if (hasBoard) BUNDLED_SERVER_PLUGINS.push("shared-board");
 
@@ -182,7 +182,6 @@ describe("bundled plugins standalone build and regressions", () => {
         "manager",
         "parquet",
         ...(hasBoard ? ["shared-board"] : []),
-        "sortie",
         "subscriptions",
         "visual-ask",
         "yolo",
