@@ -24,8 +24,18 @@ pub trait Backend: Sized {
         token: &str,
         timeout_ms: u64,
     ) -> io::Result<WarmStatus>;
-    async fn activate(&self) -> io::Result<()>;
-    async fn quiesce(&self) -> io::Result<()>;
+    async fn activate(
+        &self,
+        handover_epoch: u64,
+        candidate_id: &str,
+        predecessor_cas_version: u64,
+    ) -> io::Result<()>;
+    async fn quiesce(
+        &self,
+        handover_epoch: u64,
+        candidate_id: &str,
+        predecessor_cas_version: u64,
+    ) -> io::Result<()>;
     fn reload(&self) -> io::Result<()>;
     async fn shutdown(&mut self) -> io::Result<ExitStatus>;
     async fn wait(&mut self) -> io::Result<ExitStatus>;

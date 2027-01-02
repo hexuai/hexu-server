@@ -7,10 +7,10 @@ use std::{
     ffi::OsString,
     fs,
     hash::{BuildHasher, Hasher},
-    io,
+    io::{self, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -29,6 +29,8 @@ use tokio::net::{TcpListener as ControlListener, TcpStream as ControlStream};
 
 const PROTOCOL_VERSION: u32 = 1;
 const RECORD_FILE: &str = "handover.json";
+const COMMIT_RECEIPT_FILE: &str = "handover-commit.json";
+const COMMIT_LOCK_FILE: &str = "handover-commit.lock";
 
 /// Deterministic handover lifecycle states (`updates.replacement` v1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,9 +38,11 @@ pub enum HandoverState {
     Idle,
     Warming,
     Ready,
+    Quiescing,
     HandedOver,
     Draining,
     RolledBack,
+    Degraded,
 }
 
 impl HandoverState {
@@ -47,9 +51,11 @@ impl HandoverState {
             Self::Idle => "idle",
             Self::Warming => "warming",
             Self::Ready => "ready",
+            Self::Quiescing => "quiescing",
             Self::HandedOver => "handed_over",
             Self::Draining => "draining",
             Self::RolledBack => "rolled_back",
+            Self::Degraded => "degraded",
         }
     }
 }
@@ -81,11 +87,103 @@ impl HandoverCapabilities {
     }
 }
 
-/// Single-owner deterministic FSM with monotonic deadlines for warm handover.
+/// Durable status of a CAS-fenced handover ownership record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiptStatus {
+    /// Candidate won atomic CAS (`predecessor_cas_version -> predecessor_cas_version + 1`) and is
+    /// executing backend activation. Blocks all other candidates and abort fences while active.
+    Claiming,
+    /// Durable owner-swap commit completed after backend activation succeeded.
+    Committed,
+    /// Durable abort fence written by predecessor (or failed claimer) invalidating this CAS.
+    Aborted,
+}
+
+impl ReceiptStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claiming => "claiming",
+            Self::Committed => "committed",
+            Self::Aborted => "aborted",
+        }
+    }
+
+    fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "claiming" => Some(Self::Claiming),
+            "committed" => Some(Self::Committed),
+            "aborted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+}
+
+/// Durable owner-swap CAS record persisted atomically under exclusive file lock,
+/// fenced strictly by `(handover_epoch, candidate_id, predecessor_cas_version)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitReceipt {
+    pub cas_version: u64,
+    pub status: ReceiptStatus,
+    pub handover_epoch: u64,
+    pub candidate_id: String,
+    pub predecessor_cas_version: u64,
+    pub owner_pid: u32,
+    pub listen: Option<String>,
+    pub committed_at_ms: u64,
+}
+
+/// Result of an atomic CAS attempt by a replacement candidate to claim ownership before activation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CasClaimOutcome {
+    /// Candidate won the CAS (`Claiming`); safe to proceed to backend activation.
+    Claimed(CommitReceipt),
+    /// CAS failed because `predecessor_cas_version` was already superseded (either by another
+    /// candidate or by a predecessor's durable abort fence). Candidate MUST NOT activate.
+    Conflict(Option<CommitReceipt>),
+}
+
+/// Result of an atomic CAS abort fence written by the old owner to resolve ambiguity
+/// before any rollback or reactivation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AbortFenceOutcome {
+    /// Durable abort fence won CAS (`predecessor_cas_version -> predecessor_cas_version + 1`),
+    /// permanently invalidating any delayed candidate CAS for this attempt.
+    AbortFenced(CommitReceipt),
+    /// The expected candidate ALREADY committed (`Committed` with matching
+    /// `expected_candidate_id` and `predecessor_cas_version`). Handover committed!
+    AlreadyCommitted(CommitReceipt),
+    /// The expected candidate claimed CAS (`Claiming`) or failed (`Aborted`) without committing.
+    ClaimNotCommitted(CommitReceipt),
+    /// Ownership moved past `predecessor_cas_version` via another candidate or newer fence.
+    Superseded(CommitReceipt),
+}
+
+/// Result of inspecting the durable ownership record for `(expected_epoch, expected_candidate_id, predecessor_cas_version, expected_pid)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitReceiptMatch {
+    /// Durable `Committed` receipt proves `(expected_candidate_id, predecessor_cas_version, expected_pid)` completed activation.
+    Matched(CommitReceipt),
+    /// Candidate won CAS (`Claiming`) and is currently executing backend activation.
+    Claiming(CommitReceipt),
+    /// Durable `Aborted` fence invalidated this `(expected_candidate_id, predecessor_cas_version)` attempt.
+    Aborted(CommitReceipt),
+    /// Durable CAS advanced past `predecessor_cas_version` for another candidate/owner.
+    Superseded(CommitReceipt),
+    /// CAS is still at `predecessor_cas_version` (ambiguous until `cas_abort_fence` resolves it!).
+    NotCommitted,
+}
+
+/// Single-owner deterministic FSM with monotonic deadlines and
+/// `(handoverEpoch, expectedCandidateId, predecessorCasVersion)` fencing.
 #[derive(Debug)]
 pub struct HandoverFsm {
     state: HandoverState,
     seq: u64,
+    epoch: u64,
+    cas_version: u64,
+    pending_epoch: Option<u64>,
+    pending_candidate_id: Option<String>,
+    pending_predecessor_cas: Option<u64>,
     capabilities: HandoverCapabilities,
     warmup_deadline: Option<Instant>,
     cutover_deadline: Option<Instant>,
@@ -94,10 +192,19 @@ pub struct HandoverFsm {
 }
 
 impl HandoverFsm {
-    pub fn new(capabilities: HandoverCapabilities) -> Self {
+    pub fn new(
+        capabilities: HandoverCapabilities,
+        initial_epoch: u64,
+        initial_cas_version: u64,
+    ) -> Self {
         Self {
             state: HandoverState::Idle,
             seq: 0,
+            epoch: initial_epoch.max(1),
+            cas_version: initial_cas_version,
+            pending_epoch: None,
+            pending_candidate_id: None,
+            pending_predecessor_cas: None,
             capabilities,
             warmup_deadline: None,
             cutover_deadline: None,
@@ -110,6 +217,20 @@ impl HandoverFsm {
         self.state
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn cas_version(&self) -> u64 {
+        self.cas_version
+    }
+
+    pub fn advance_cas_version(&mut self, new_cas_version: u64) {
+        if new_cas_version > self.cas_version {
+            self.cas_version = new_cas_version;
+        }
+    }
+
     pub fn capabilities(&self) -> HandoverCapabilities {
         self.capabilities
     }
@@ -119,17 +240,28 @@ impl HandoverFsm {
         self.last_error.as_deref()
     }
 
-    /// Transitions `Idle | RolledBack -> Warming` with a monotonic warm-up deadline.
-    pub fn begin_warming(&mut self, now: Instant, warmup_timeout: Duration) -> Result<u64, String> {
+    /// Transitions `Idle | RolledBack -> Warming` bound strictly to
+    /// `(seq, target_epoch, expected_candidate_id, predecessor_cas_version)`.
+    pub fn begin_warming(
+        &mut self,
+        now: Instant,
+        warmup_timeout: Duration,
+    ) -> Result<(u64, u64, String, u64), String> {
         match self.state {
             HandoverState::Idle | HandoverState::RolledBack => {
                 self.seq += 1;
+                self.epoch += 1;
+                let candidate_id = random_token()[..32].to_owned();
+                let predecessor_cas = self.cas_version;
                 self.state = HandoverState::Warming;
+                self.pending_epoch = Some(self.epoch);
+                self.pending_candidate_id = Some(candidate_id.clone());
+                self.pending_predecessor_cas = Some(predecessor_cas);
                 self.warmup_deadline = Some(now + warmup_timeout);
                 self.cutover_deadline = None;
                 self.drain_deadline = None;
                 self.last_error = None;
-                Ok(self.seq)
+                Ok((self.seq, self.epoch, candidate_id, predecessor_cas))
             }
             other => Err(format!(
                 "cannot start warm handover while in state {}",
@@ -158,24 +290,93 @@ impl HandoverFsm {
         Ok(())
     }
 
-    /// Transitions `Ready -> HandedOver` if the monotonic cutover deadline has not expired.
-    pub fn commit_handover(&mut self, now: Instant, drain_timeout: Duration) -> Result<(), String> {
+    /// Transitions `Ready -> Quiescing` before old-daemon teardown begins.
+    /// Once in `Quiescing`, pre-commit rollback is forbidden.
+    pub fn begin_quiesce(&mut self, now: Instant) -> Result<(), String> {
         if self.state != HandoverState::Ready {
             return Err(format!(
-                "invalid handover transition {} -> handed_over",
+                "invalid handover transition {} -> quiescing",
                 self.state.as_str()
             ));
         }
         if let Some(deadline) = self.cutover_deadline
             && now > deadline
         {
-            let msg = "replacement exceeded cutover deadline".to_owned();
+            let msg = "replacement exceeded cutover deadline before quiesce".to_owned();
             let _ = self.rollback(msg.clone());
             return Err(msg);
         }
+        self.state = HandoverState::Quiescing;
+        Ok(())
+    }
+
+    /// Transitions `Quiescing -> HandedOver` strictly upon verifying a durable `Committed`
+    /// CAS receipt fenced by `(handoverEpoch, expectedCandidateId, predecessorCasVersion)`.
+    pub fn commit_handover(
+        &mut self,
+        now: Instant,
+        drain_timeout: Duration,
+        receipt: &CommitReceipt,
+    ) -> Result<(), String> {
+        if self.state != HandoverState::Quiescing {
+            return Err(format!(
+                "invalid handover transition {} -> handed_over",
+                self.state.as_str()
+            ));
+        }
+        if receipt.status != ReceiptStatus::Committed {
+            return Err(format!(
+                "cannot commit handover from non-committed receipt status {}",
+                receipt.status.as_str()
+            ));
+        }
+        let expected_epoch = self
+            .pending_epoch
+            .ok_or_else(|| "missing pending handover epoch".to_owned())?;
+        let expected_candidate = self
+            .pending_candidate_id
+            .as_deref()
+            .ok_or_else(|| "missing pending handover candidateId".to_owned())?;
+        let expected_pred_cas = self
+            .pending_predecessor_cas
+            .ok_or_else(|| "missing pending predecessorCasVersion".to_owned())?;
+        if receipt.handover_epoch != expected_epoch
+            || !constant_time_eq(&receipt.candidate_id, expected_candidate)
+            || receipt.predecessor_cas_version != expected_pred_cas
+        {
+            return Err(format!(
+                "commit receipt fence mismatch: expected (epoch={}, candidate={}, predCas={}), got (epoch={}, candidate={}, predCas={})",
+                expected_epoch,
+                expected_candidate,
+                expected_pred_cas,
+                receipt.handover_epoch,
+                receipt.candidate_id,
+                receipt.predecessor_cas_version
+            ));
+        }
+        self.cas_version = receipt.cas_version;
         self.state = HandoverState::HandedOver;
         self.drain_deadline = Some(now + drain_timeout);
         Ok(())
+    }
+
+    /// Transitions `Warming | Ready | Quiescing -> Degraded` when authority is lost/superseded,
+    /// old-owner health fails, or post-quiesce activation fails without a durable committed receipt.
+    /// Never reports clean rollback on a degraded daemon.
+    pub fn mark_degraded(&mut self, reason: impl Into<String>) -> Result<(), String> {
+        match self.state {
+            HandoverState::Warming | HandoverState::Ready | HandoverState::Quiescing => {
+                self.state = HandoverState::Degraded;
+                self.warmup_deadline = None;
+                self.cutover_deadline = None;
+                self.last_error = Some(reason.into());
+                Ok(())
+            }
+            other => Err(format!(
+                "invalid handover transition {} -> degraded",
+                other.as_str()
+            )),
+        }
     }
 
     /// Transitions `HandedOver -> Draining` once the replacement owns client traffic.
@@ -190,11 +391,14 @@ impl HandoverFsm {
         Ok(())
     }
 
-    /// Transitions `Warming | Ready -> RolledBack`; disallowed after commit.
+    /// Transitions `Warming | Ready -> RolledBack`; strictly forbidden once quiesce has begun.
     pub fn rollback(&mut self, reason: impl Into<String>) -> Result<(), String> {
         match self.state {
             HandoverState::Warming | HandoverState::Ready => {
                 self.state = HandoverState::RolledBack;
+                self.pending_epoch = None;
+                self.pending_candidate_id = None;
+                self.pending_predecessor_cas = None;
                 self.warmup_deadline = None;
                 self.cutover_deadline = None;
                 self.last_error = Some(reason.into());
@@ -230,6 +434,8 @@ pub struct HandoverRecord {
     pub endpoint: String,
     pub token: String,
     pub listen: Option<String>,
+    pub handover_epoch: u64,
+    pub candidate_id: Option<String>,
 }
 
 /// Generates a 256-bit hex secret using `/dev/urandom` on Unix and OS-seeded `RandomState`.
@@ -333,6 +539,296 @@ pub fn record_path(home: &Path) -> PathBuf {
     home.join(RECORD_FILE)
 }
 
+pub fn commit_receipt_path(home: &Path) -> PathBuf {
+    home.join(COMMIT_RECEIPT_FILE)
+}
+
+fn commit_lock_path(home: &Path) -> PathBuf {
+    home.join(COMMIT_LOCK_FILE)
+}
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn with_commit_lock<T>(home: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    fs::create_dir_all(home)?;
+    let lock_path = commit_lock_path(home);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            .map_err(io::Error::from)?;
+    }
+    let result = f();
+    #[cfg(unix)]
+    {
+        let _ = rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock);
+    }
+    result
+}
+
+/// Computes strictly monotonic initial `(epoch, cas_version)` for a cold-started gateway.
+pub fn initial_ownership_state(home: &Path) -> (u64, u64) {
+    let receipt = read_commit_receipt(home).ok();
+    let from_receipt_epoch = receipt.as_ref().map(|r| r.handover_epoch).unwrap_or(0);
+    let from_record_epoch = read_record(home).map(|r| r.handover_epoch).unwrap_or(0);
+    let cas_version = receipt.as_ref().map(|r| r.cas_version).unwrap_or(0);
+    (from_receipt_epoch.max(from_record_epoch).saturating_add(1), cas_version)
+}
+
+fn write_commit_receipt_unlocked(home: &Path, receipt: &CommitReceipt) -> io::Result<()> {
+    let path = commit_receipt_path(home);
+    let body = serde_json::to_vec(&json!({
+        "protocol": PROTOCOL_VERSION,
+        "casVersion": receipt.cas_version,
+        "status": receipt.status.as_str(),
+        "handoverEpoch": receipt.handover_epoch,
+        "candidateId": receipt.candidate_id,
+        "predecessorCasVersion": receipt.predecessor_cas_version,
+        "ownerPid": receipt.owner_pid,
+        "listen": receipt.listen,
+        "committedAtMs": receipt.committed_at_ms,
+    }))
+    .map_err(io::Error::other)?;
+    let tmp = home.join(format!(
+        ".handover-commit.{}.{}.tmp",
+        std::process::id(),
+        receipt.cas_version
+    ));
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&body)?;
+        file.sync_all()?;
+    }
+    #[cfg(unix)]
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, &path)?;
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(home) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Atomically claims ownership (`Claiming`) for `(expected_candidate_id, predecessor_cas_version)`
+/// under exclusive lock BEFORE backend activation begins. Succeeds ONLY when the current durable
+/// CAS version equals `predecessor_cas_version`. A losing candidate or a candidate invalidated
+/// by a predecessor's durable abort fence receives `Conflict` and MUST NOT activate.
+pub fn cas_claim_ownership(
+    home: &Path,
+    handover_epoch: u64,
+    expected_candidate_id: &str,
+    predecessor_cas_version: u64,
+    owner_pid: u32,
+    listen: Option<String>,
+) -> io::Result<CasClaimOutcome> {
+    with_commit_lock(home, || {
+        let current = read_commit_receipt(home).ok();
+        let current_cas = current.as_ref().map(|r| r.cas_version).unwrap_or(0);
+        if current_cas != predecessor_cas_version {
+            return Ok(CasClaimOutcome::Conflict(current));
+        }
+        let receipt = CommitReceipt {
+            cas_version: predecessor_cas_version.saturating_add(1),
+            status: ReceiptStatus::Claiming,
+            handover_epoch,
+            candidate_id: expected_candidate_id.to_owned(),
+            predecessor_cas_version,
+            owner_pid,
+            listen,
+            committed_at_ms: now_unix_ms(),
+        };
+        write_commit_receipt_unlocked(home, &receipt)?;
+        Ok(CasClaimOutcome::Claimed(receipt))
+    })
+}
+
+/// Upgrades a candidate's own `Claiming` receipt to `Committed` strictly AFTER backend
+/// activation succeeded. Verifies the lock-held receipt still belongs to this exact claim.
+pub fn finalize_commit_ownership(
+    home: &Path,
+    claimed: &CommitReceipt,
+) -> io::Result<CommitReceipt> {
+    with_commit_lock(home, || {
+        let current = read_commit_receipt(home)?;
+        if current.cas_version != claimed.cas_version
+            || current.status != ReceiptStatus::Claiming
+            || current.owner_pid != claimed.owner_pid
+            || current.handover_epoch != claimed.handover_epoch
+            || current.predecessor_cas_version != claimed.predecessor_cas_version
+            || !constant_time_eq(&current.candidate_id, &claimed.candidate_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "ownership claim was superseded before commit finalization",
+            ));
+        }
+        let committed = CommitReceipt {
+            status: ReceiptStatus::Committed,
+            committed_at_ms: now_unix_ms(),
+            ..current
+        };
+        write_commit_receipt_unlocked(home, &committed)?;
+        Ok(committed)
+    })
+}
+
+/// Marks a candidate's own `Claiming` receipt as `Aborted` if backend activation fails,
+/// keeping `cas_version` advanced so no stale candidate can reuse `predecessor_cas_version`.
+pub fn fail_claimed_ownership(home: &Path, claimed: &CommitReceipt) -> io::Result<()> {
+    with_commit_lock(home, || {
+        let Ok(current) = read_commit_receipt(home) else {
+            return Ok(());
+        };
+        if current.cas_version == claimed.cas_version
+            && current.status == ReceiptStatus::Claiming
+            && current.owner_pid == claimed.owner_pid
+            && constant_time_eq(&current.candidate_id, &claimed.candidate_id)
+        {
+            let aborted = CommitReceipt {
+                status: ReceiptStatus::Aborted,
+                committed_at_ms: now_unix_ms(),
+                ..current
+            };
+            write_commit_receipt_unlocked(home, &aborted)?;
+        }
+        Ok(())
+    })
+}
+
+/// Atomically resolves an ambiguous handover attempt under exclusive lock:
+/// - If `expected_candidate_id` ALREADY committed from `predecessor_cas_version`, returns `AlreadyCommitted`.
+/// - If `expected_candidate_id` claimed or aborted without committing, returns `ClaimNotCommitted`.
+/// - If CAS moved past `predecessor_cas_version` for another candidate/owner, returns `Superseded`.
+/// - If CAS is still at `predecessor_cas_version`, writes a durable `Aborted` fence advancing
+///   CAS to `predecessor_cas_version + 1` so no delayed candidate can ever claim later!
+pub fn cas_abort_fence(
+    home: &Path,
+    handover_epoch: u64,
+    expected_candidate_id: &str,
+    predecessor_cas_version: u64,
+    old_owner_pid: u32,
+    listen: Option<String>,
+) -> io::Result<AbortFenceOutcome> {
+    with_commit_lock(home, || {
+        let current = read_commit_receipt(home).ok();
+        let current_cas = current.as_ref().map(|r| r.cas_version).unwrap_or(0);
+        if let Some(existing) = current
+            && current_cas != predecessor_cas_version
+        {
+            if existing.handover_epoch == handover_epoch
+                && existing.predecessor_cas_version == predecessor_cas_version
+                && constant_time_eq(&existing.candidate_id, expected_candidate_id)
+            {
+                return match existing.status {
+                    ReceiptStatus::Committed => Ok(AbortFenceOutcome::AlreadyCommitted(existing)),
+                    ReceiptStatus::Claiming | ReceiptStatus::Aborted => {
+                        Ok(AbortFenceOutcome::ClaimNotCommitted(existing))
+                    }
+                };
+            }
+            return Ok(AbortFenceOutcome::Superseded(existing));
+        }
+        let fence = CommitReceipt {
+            cas_version: predecessor_cas_version.saturating_add(1),
+            status: ReceiptStatus::Aborted,
+            handover_epoch,
+            candidate_id: expected_candidate_id.to_owned(),
+            predecessor_cas_version,
+            owner_pid: old_owner_pid,
+            listen,
+            committed_at_ms: now_unix_ms(),
+        };
+        write_commit_receipt_unlocked(home, &fence)?;
+        Ok(AbortFenceOutcome::AbortFenced(fence))
+    })
+}
+
+pub fn read_commit_receipt(home: &Path) -> io::Result<CommitReceipt> {
+    let bytes = fs::read(commit_receipt_path(home))?;
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let cas_version = val["casVersion"]
+        .as_u64()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing casVersion"))?;
+    let status = val["status"]
+        .as_str()
+        .and_then(ReceiptStatus::from_str)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing receipt status"))?;
+    let handover_epoch = val["handoverEpoch"]
+        .as_u64()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing handoverEpoch"))?;
+    let candidate_id = val["candidateId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing candidateId"))?
+        .to_owned();
+    let predecessor_cas_version = val["predecessorCasVersion"].as_u64().unwrap_or(0);
+    let owner_pid = val["ownerPid"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing ownerPid"))?;
+    let listen = val["listen"].as_str().map(String::from);
+    let committed_at_ms = val["committedAtMs"].as_u64().unwrap_or(0);
+    Ok(CommitReceipt {
+        cas_version,
+        status,
+        handover_epoch,
+        candidate_id,
+        predecessor_cas_version,
+        owner_pid,
+        listen,
+        committed_at_ms,
+    })
+}
+
+/// Checks whether the durable ownership record matches
+/// `(expected_epoch, expected_candidate_id, predecessor_cas_version, expected_pid)`.
+/// Never resolves ambiguity by epoch number alone.
+pub fn verify_commit_receipt(
+    home: &Path,
+    expected_epoch: u64,
+    expected_candidate_id: &str,
+    predecessor_cas_version: u64,
+    expected_pid: u32,
+) -> CommitReceiptMatch {
+    let Ok(receipt) = read_commit_receipt(home) else {
+        return CommitReceiptMatch::NotCommitted;
+    };
+    if receipt.cas_version <= predecessor_cas_version {
+        return CommitReceiptMatch::NotCommitted;
+    }
+    if receipt.predecessor_cas_version == predecessor_cas_version
+        && receipt.handover_epoch == expected_epoch
+        && constant_time_eq(&receipt.candidate_id, expected_candidate_id)
+    {
+        return match receipt.status {
+            ReceiptStatus::Committed if receipt.owner_pid == expected_pid => {
+                CommitReceiptMatch::Matched(receipt)
+            }
+            ReceiptStatus::Claiming if receipt.owner_pid == expected_pid => {
+                CommitReceiptMatch::Claiming(receipt)
+            }
+            ReceiptStatus::Aborted => CommitReceiptMatch::Aborted(receipt),
+            _ => CommitReceiptMatch::Superseded(receipt),
+        };
+    }
+    CommitReceiptMatch::Superseded(receipt)
+}
+
 pub fn write_record(home: &Path, record: &HandoverRecord) -> io::Result<()> {
     fs::create_dir_all(home)?;
     let path = record_path(home);
@@ -343,6 +839,8 @@ pub fn write_record(home: &Path, record: &HandoverRecord) -> io::Result<()> {
         "endpoint": record.endpoint,
         "token": record.token,
         "listen": record.listen,
+        "handoverEpoch": record.handover_epoch,
+        "candidateId": record.candidate_id,
         "capabilities": caps.to_json(),
     }))
     .map_err(io::Error::other)?;
@@ -374,12 +872,44 @@ pub fn read_record(home: &Path) -> io::Result<HandoverRecord> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing handover token"))?
         .to_owned();
     let listen = val["listen"].as_str().map(String::from);
+    let handover_epoch = val["handoverEpoch"].as_u64().unwrap_or(0);
+    let candidate_id = val["candidateId"].as_str().map(String::from);
     Ok(HandoverRecord {
         pid,
         endpoint,
         token,
         listen,
+        handover_epoch,
+        candidate_id,
     })
+}
+
+/// Probes a live gateway's control server with `op: "ping"` to confirm liveness and epoch.
+pub async fn ping_control(record: &HandoverRecord, wait: Duration) -> io::Result<Value> {
+    let req = json!({
+        "op": "ping",
+        "token": record.token,
+    });
+    #[cfg(unix)]
+    {
+        let mut stream = timeout(wait, UnixStream::connect(&record.endpoint))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control ping connect timed out"))??;
+        send_json_line(&mut stream, &req).await?;
+        timeout(wait, read_json_line(&mut stream))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control ping timed out"))?
+    }
+    #[cfg(not(unix))]
+    {
+        let mut stream = timeout(wait, ControlStream::connect(&record.endpoint))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control ping connect timed out"))??;
+        send_json_line(&mut stream, &req).await?;
+        timeout(wait, read_json_line(&mut stream))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control ping timed out"))?
+    }
 }
 
 pub fn remove_record_if_owner(home: &Path, owner_pid: u32) {
@@ -404,7 +934,12 @@ pub struct ControlServer {
 }
 
 impl ControlServer {
-    pub fn bind(home: &Path, public: Option<SocketAddr>) -> io::Result<Self> {
+    pub fn bind(
+        home: &Path,
+        public: Option<SocketAddr>,
+        handover_epoch: u64,
+        candidate_id: Option<String>,
+    ) -> io::Result<Self> {
         let pid = std::process::id();
         let token = random_token();
         #[cfg(unix)]
@@ -429,6 +964,8 @@ impl ControlServer {
             endpoint: endpoint.clone(),
             token: token.clone(),
             listen: public.map(|a| a.to_string()),
+            handover_epoch,
+            candidate_id,
         };
         write_record(home, &record)?;
         Ok(Self {
@@ -697,7 +1234,7 @@ pub fn run_cli(options: &[OsString]) -> io::Result<i32> {
         match key {
             "-h" | "--help" => {
                 println!(
-                    "Usage: hexu-server daemon handover [options]\n\nPerform a zero-downtime warm handover to a fresh hexu-server.\n\nOptions:\n  --home <path>       Daemon home (PASEO_HOME or ~/.paseo)\n  --binary <path>     Replacement hexu-server executable (defaults to current)\n  --timeout <secs>    Warm-up deadline in seconds (default: 120)\n  --json              Emit structured JSON output\n  -h, --help          Show this help"
+                    "Usage: hexu-server daemon handover [options]\n\nPerform a warm handover to a fresh hexu-server (transfers the listening socket and signals established WS/TP3 sessions to reconnect via 1012 + daemon_handover).\n\nOptions:\n  --home <path>       Daemon home (PASEO_HOME or ~/.paseo)\n  --binary <path>     Replacement hexu-server executable (defaults to current)\n  --timeout <secs>    Warm-up deadline in seconds (default: 120)\n  --json              Emit structured JSON output\n  -h, --help          Show this help"
                 );
                 return Ok(0);
             }
@@ -817,54 +1354,186 @@ mod fsm_tests {
     use super::*;
 
     #[test]
-    fn fsm_enforces_deterministic_lifecycle_and_monotonic_deadlines() {
+    fn fsm_enforces_deterministic_lifecycle_fenced_receipt_and_pre_vs_post_quiesce_rollback() {
         let caps = HandoverCapabilities {
             scm_rights: true,
             single_shot_ready: true,
         };
-        let mut fsm = HandoverFsm::new(caps);
+        let mut fsm = HandoverFsm::new(caps, 1, 7);
         assert_eq!(fsm.state(), HandoverState::Idle);
+        assert_eq!(fsm.epoch(), 1);
+        assert_eq!(fsm.cas_version(), 7);
+
+        let dummy_receipt = CommitReceipt {
+            cas_version: 8,
+            status: ReceiptStatus::Committed,
+            handover_epoch: 1,
+            candidate_id: "dummy".into(),
+            predecessor_cas_version: 7,
+            owner_pid: 99,
+            listen: None,
+            committed_at_ms: 0,
+        };
 
         // Illegal transitions from Idle are rejected.
         assert!(fsm.mark_ready(Instant::now(), Duration::from_secs(5)).is_err());
-        assert!(fsm.commit_handover(Instant::now(), Duration::from_secs(1)).is_err());
+        assert!(fsm.begin_quiesce(Instant::now()).is_err());
+        assert!(
+            fsm.commit_handover(Instant::now(), Duration::from_secs(1), &dummy_receipt)
+                .is_err()
+        );
         assert!(fsm.begin_draining().is_err());
         assert!(fsm.rollback("nope").is_err());
+        assert!(fsm.mark_degraded("nope").is_err());
 
         let t0 = Instant::now();
-        assert_eq!(fsm.begin_warming(t0, Duration::from_secs(30)).unwrap(), 1);
+        let (seq1, ep1, _cand1, pred1) = fsm.begin_warming(t0, Duration::from_secs(30)).unwrap();
+        assert_eq!(seq1, 1);
+        assert_eq!(ep1, 2);
+        assert_eq!(pred1, 7);
         assert_eq!(fsm.state(), HandoverState::Warming);
-        // Concurrent handover rejected while Warming.
         assert!(fsm.begin_warming(t0, Duration::from_secs(30)).is_err());
 
-        // Warm-up deadline exceeded triggers clean rollback.
         let expired = t0 + Duration::from_secs(31);
         assert!(fsm.mark_ready(expired, Duration::from_secs(15)).is_err());
         assert_eq!(fsm.state(), HandoverState::RolledBack);
         assert!(fsm.last_error().is_some());
 
-        // Can re-enter Warming cleanly after RolledBack.
         let t1 = Instant::now();
-        assert_eq!(fsm.begin_warming(t1, Duration::from_secs(30)).unwrap(), 2);
+        let (seq2, ep2, _cand2, pred2) = fsm.begin_warming(t1, Duration::from_secs(30)).unwrap();
+        assert_eq!(seq2, 2);
+        assert_eq!(ep2, 3);
+        assert_eq!(pred2, 7);
         fsm.mark_ready(t1 + Duration::from_secs(2), Duration::from_secs(15))
             .unwrap();
         assert_eq!(fsm.state(), HandoverState::Ready);
 
-        // Mid-cutover rollback allowed before commit, then another full happy path.
-        fsm.rollback("ack failed").unwrap();
+        fsm.rollback("pre-quiesce abort").unwrap();
         assert_eq!(fsm.state(), HandoverState::RolledBack);
 
+        // Once Quiescing begins, rollback is forbidden and commit requires a matching
+        // Committed receipt fenced by (handoverEpoch, expectedCandidateId, predecessorCasVersion).
         let t2 = Instant::now();
-        assert_eq!(fsm.begin_warming(t2, Duration::from_secs(30)).unwrap(), 3);
+        let (seq3, ep3, cand3, pred3) = fsm.begin_warming(t2, Duration::from_secs(30)).unwrap();
+        assert_eq!(seq3, 3);
+        assert_eq!(ep3, 4);
+        assert_eq!(pred3, 7);
         fsm.mark_ready(t2 + Duration::from_millis(50), Duration::from_secs(15))
             .unwrap();
-        fsm.commit_handover(t2 + Duration::from_millis(80), Duration::from_secs(1))
+        fsm.begin_quiesce(t2 + Duration::from_millis(60)).unwrap();
+        assert_eq!(fsm.state(), HandoverState::Quiescing);
+        assert!(fsm.rollback("post-quiesce rollback forbidden").is_err());
+
+        // Aborted fence receipt or mismatched candidate/predecessorCas is rejected.
+        let aborted_receipt = CommitReceipt {
+            cas_version: 8,
+            status: ReceiptStatus::Aborted,
+            handover_epoch: ep3,
+            candidate_id: cand3.clone(),
+            predecessor_cas_version: pred3,
+            owner_pid: 4242,
+            listen: None,
+            committed_at_ms: 1,
+        };
+        assert!(
+            fsm.commit_handover(t2 + Duration::from_millis(65), Duration::from_secs(1), &aborted_receipt)
+                .is_err()
+        );
+        let wrong_pred_receipt = CommitReceipt {
+            cas_version: 8,
+            status: ReceiptStatus::Committed,
+            handover_epoch: ep3,
+            candidate_id: cand3.clone(),
+            predecessor_cas_version: pred3 + 1,
+            owner_pid: 4242,
+            listen: None,
+            committed_at_ms: 1,
+        };
+        assert!(
+            fsm.commit_handover(t2 + Duration::from_millis(70), Duration::from_secs(1), &wrong_pred_receipt)
+                .is_err()
+        );
+
+        let good_receipt = CommitReceipt {
+            cas_version: 8,
+            status: ReceiptStatus::Committed,
+            handover_epoch: ep3,
+            candidate_id: cand3,
+            predecessor_cas_version: pred3,
+            owner_pid: 4242,
+            listen: None,
+            committed_at_ms: 1,
+        };
+        fsm.commit_handover(t2 + Duration::from_millis(80), Duration::from_secs(1), &good_receipt)
             .unwrap();
         assert_eq!(fsm.state(), HandoverState::HandedOver);
-        // Rollback after commit is forbidden.
+        assert_eq!(fsm.cas_version(), 8);
         assert!(fsm.rollback("too late").is_err());
         fsm.begin_draining().unwrap();
         assert_eq!(fsm.state(), HandoverState::Draining);
+
+        let mut fsm_deg = HandoverFsm::new(caps, 10, 10);
+        let t3 = Instant::now();
+        let _ = fsm_deg.begin_warming(t3, Duration::from_secs(30)).unwrap();
+        fsm_deg.mark_ready(t3, Duration::from_secs(15)).unwrap();
+        fsm_deg.begin_quiesce(t3).unwrap();
+        fsm_deg.mark_degraded("quiesce failed").unwrap();
+        assert_eq!(fsm_deg.state(), HandoverState::Degraded);
+        assert!(fsm_deg.begin_warming(t3, Duration::from_secs(30)).is_err());
+    }
+
+    #[test]
+    fn cas_claim_prevents_dual_candidate_same_epoch_and_abort_fence_blocks_delayed_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        // Scenario 1: Two candidates race targeting epoch 8 from predecessor_cas_version 0.
+        let win_claim = cas_claim_ownership(dir.path(), 8, "cand-winner", 0, 101, None).unwrap();
+        let claimed_receipt = match win_claim {
+            CasClaimOutcome::Claimed(r) => r,
+            other => panic!("expected Claimed, got {other:?}"),
+        };
+        assert_eq!(claimed_receipt.cas_version, 1);
+        assert_eq!(claimed_receipt.status, ReceiptStatus::Claiming);
+
+        // Second candidate targeting same epoch 8 from predecessor_cas_version 0 MUST fail CAS!
+        let lose = cas_claim_ownership(dir.path(), 8, "cand-loser", 0, 102, None).unwrap();
+        assert!(matches!(lose, CasClaimOutcome::Conflict(Some(ref r)) if r.candidate_id == "cand-winner"));
+
+        // While winner is still Claiming, verify_commit_receipt reports Claiming (NOT Matched).
+        assert_eq!(
+            verify_commit_receipt(dir.path(), 8, "cand-winner", 0, 101),
+            CommitReceiptMatch::Claiming(claimed_receipt.clone())
+        );
+
+        // Winner finalizes commit strictly after activation succeeds.
+        let winner_receipt = finalize_commit_ownership(dir.path(), &claimed_receipt).unwrap();
+        assert_eq!(winner_receipt.status, ReceiptStatus::Committed);
+
+        // Verify loser cannot treat epoch 8 receipt as its own commit.
+        assert_eq!(
+            verify_commit_receipt(dir.path(), 8, "cand-loser", 0, 102),
+            CommitReceiptMatch::Superseded(winner_receipt.clone())
+        );
+        assert_eq!(
+            verify_commit_receipt(dir.path(), 8, "cand-winner", 0, 101),
+            CommitReceiptMatch::Matched(winner_receipt.clone())
+        );
+
+        // Scenario 2: Old owner writes durable abort fence for attempt from cas_version 1 -> 2.
+        let fence = cas_abort_fence(dir.path(), 9, "cand-delayed", 1, 101, None).unwrap();
+        let fence_receipt = match fence {
+            AbortFenceOutcome::AbortFenced(r) => r,
+            other => panic!("expected AbortFenced, got {other:?}"),
+        };
+        assert_eq!(fence_receipt.cas_version, 2);
+        assert_eq!(fence_receipt.status, ReceiptStatus::Aborted);
+
+        // Delayed candidate carrying predecessor_cas_version=1 MUST be rejected by CAS!
+        let delayed = cas_claim_ownership(dir.path(), 9, "cand-delayed", 1, 103, None).unwrap();
+        assert!(matches!(delayed, CasClaimOutcome::Conflict(Some(ref r)) if r.status == ReceiptStatus::Aborted));
+        assert_eq!(
+            verify_commit_receipt(dir.path(), 9, "cand-delayed", 1, 103),
+            CommitReceiptMatch::Aborted(fence_receipt)
+        );
     }
 }
 
