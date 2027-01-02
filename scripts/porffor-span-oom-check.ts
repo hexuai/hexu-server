@@ -45,7 +45,7 @@ try {
     console.log(retained.length);
   `, 32);
   const stderr = expectFailure(oomBin);
-  assert.match(stderr, /^Uncaught RangeError$/m);
+  assert.match(stderr, /^Uncaught RangeError: Out of memory allocating 1531904-byte span \(188 pages; /m);
   assert.match(stderr, /^porffor: out of memory \(span 188 pages; heap_top=\d+\)$/m);
   const details = /^porffor: span allocation details \(req=(\d+) type=(\d+) live_bytes=(\d+) free_pages=(\d+) largest_free_run=(\d+)\)$/m.exec(stderr);
   assert.ok(details, stderr);
@@ -59,12 +59,12 @@ try {
     try {
       for (let i = 0; i < 32; i++) retained.push(new ArrayBuffer(1531904));
     } catch (error) {
-      console.log(error instanceof RangeError, retained[0].byteLength);
+      console.log(error instanceof RangeError, error.message, retained[0].byteLength);
       retained.length = 0;
     }
     console.log(new ArrayBuffer(1531904).byteLength);
   `, 32);
-  assert.match(run(recoverBin), /^true 1531904\n1531904$/m);
+  assert.match(run(recoverBin), /^true Out of memory allocating 1531904-byte span \(188 pages; .* 1531904\n1531904$/m);
 
   const smallBin = compileWithCap("small-oom", `
     const retained = new Array(4096);
@@ -97,6 +97,29 @@ try {
   const wrapResult = spawnSync("sh", ["-c", 'ulimit -c 0; exec "$1"', "sh", wrapBin], { encoding: "utf8" });
   assert.equal(wrapResult.status, 0, `expected wrap-around span allocation to succeed, got signal=${wrapResult.signal} stderr=${wrapResult.stderr}`);
   assert.match(wrapResult.stdout, /^1531904 17 38$/m);
+
+  // Interleaving long-lived small multi-page slabs with transient large spans must not
+  // fragment the arena into slivers that reject subsequent large spans while half the heap is free.
+  const fragBin = compileWithCap("span-fragmentation", `
+    const pinned = [];
+    for (let round = 0; round < 60; round++) {
+      // Transient 1.5 MiB span (188 pages) followed by retained ~48B/96B small objects (multi-page slabs).
+      const big = new ArrayBuffer(1531904);
+      if (big.byteLength !== 1531904) throw new Error("bad size");
+      for (let j = 0; j < 200; j++) {
+        pinned.push({ a: round, b: j, c: round + j, d: "small-pinned-entry-" + j });
+      }
+      // Also churn medium 256 KiB spans to exercise the boundary.
+      const med = new ArrayBuffer(262144);
+      if (med.byteLength !== 262144) throw new Error("bad med size");
+    }
+    // After 60 rounds, plenty of contiguous high space must remain for a 3 MiB span.
+    const finalBig = new ArrayBuffer(3 * 1024 * 1024);
+    console.log(finalBig.byteLength, pinned.length);
+  `, 32);
+  const fragResult = spawnSync("sh", ["-c", 'ulimit -c 0; exec "$1"', "sh", fragBin], { encoding: "utf8" });
+  assert.equal(fragResult.status, 0, `expected segregated placement to avoid fragmentation OOM, got status=${fragResult.status} stderr=${fragResult.stderr}`);
+  assert.match(fragResult.stdout, /^3145728 12000$/m);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

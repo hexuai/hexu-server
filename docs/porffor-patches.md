@@ -163,9 +163,9 @@ Upstream: Ready post-`1822edd`; regen `builtins_precompiled.js`, run `test262` `
 
 ### `38`: gc: throw `RangeError` on span exhaustion
 
-[38](../porffor/patches/38-gc-throw-rangeerror-on-span-exhaustion.patch) (`compiler/render.js`): `porf_gc_span_alloc` throws `RangeError` (`porf_throw_new(TYPES.rangeerror, 0)`) instead of `abort()` so JS can catch oversized buffers without `SIGABRT`; `porf_alloc_slow` small-object OOM calls `exit(1)` (avoids recursive abort).
+[38](../porffor/patches/38-gc-throw-rangeerror-on-span-exhaustion.patch) (`compiler/render.js`): `porf_gc_span_alloc` formats a diagnostic OOM message (requested bytes, pages, largest free run, free pages, live MB) into a small bytestring when at least one slab page is available and throws `RangeError` instead of `abort()` so JS can catch oversized buffers with a useful message instead of an empty `RangeError` or `SIGABRT`; `porf_alloc_slow` small-object OOM calls `exit(1)` (avoids recursive abort).
 Repro: allocate `ArrayBuffer` spans in `try/catch` past `PORF_HEAP_LIMIT`; [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts).
-Upstream: Open issue; rebase past `1822edd` without `33`; audit C `porf_alloc` callers across `longjmp`, replace `msgId = 0`, align `exit(1)` vs `abort()` + `stderr` logging.
+Upstream: Open issue; rebase past `1822edd` without `33`; audit C `porf_alloc` callers across `longjmp`, align `exit(1)` vs `abort()` + `stderr` logging.
 
 ### `39`: compiler: size flags for cold compilation units
 
@@ -196,6 +196,18 @@ Applied to `paseo/node_modules/` by `make patches` after `make porffor-deps`.
 ### `43`: Retry the Ada download
 
 [43](../porffor/patches/43-compiler-retry-ada-download.patch) gives the Ada source download bounded retries for transient failures, including DNS errors. It verifies the pinned release archive's SHA-256 before extraction.
+
+### `44`: gc: segregate small slab and large span page placement
+
+[44](../porffor/patches/44-gc-segregate-small-and-large-page-placement.patch) (`compiler/render.js`): removes the shared next-fit `porf_gc_run_cursor` in `porf_gc_pool_run` and places multi-page small slabs (`2..31` pages, `< 256 KiB`) first-fit low-up from `porf_gc_free_page_cursor` while scanning large spans (`>= 32` pages, `>= 256 KiB`) top-down from `porf_heap_top`. Previously, allocating a large transient span moved the shared next-fit cursor into high addresses and caused subsequent pinned 2-6 page small slabs to be planted throughout the 2 GiB arena, fragmenting 1+ GiB of free space into 2-3 MiB slivers and causing span OOM `RangeError`s.
+Check: [porffor-span-oom-check.ts](../scripts/porffor-span-oom-check.ts), `make porffor-gc-pause-check`.
+Upstream: Ready.
+
+### `45`: runtime/node/child_process: wire `options.windowsHide` to `UV_PROCESS_WINDOWS_HIDE`
+
+[45](../porffor/patches/45-runtime-node-child_process-windows-hide.patch) (`runtime/node/internal/uv.js`, `runtime/node/child_process.js`): forwards `options.windowsHide` into `UV_PROCESS_WINDOWS_HIDE` in `porf_uv_spawn` (`spawn`/`fork`) and `runSync` (`spawnSync`/`execFileSync`/`execSync`). Previously `windowsHide: true` was ignored, so Windows child processes (daemon worker, plugins, workers) inherited the calling CLI console or flashed a console window and exited with `STATUS_CONTROL_C_EXIT` (`0xC000013A` / `3221225786`) when the CLI console closed.
+Check: Windows CI release build and `child_process` spawns.
+Upstream: Ready.
 
 ### `bcryptjs-cipher` (dependency patch)
 

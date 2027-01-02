@@ -343,6 +343,8 @@ async fn run_phase1_warmup(
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .kill_on_drop(false);
+    #[cfg(windows)]
+    cmd.creation_flags(crate::WINDOWS_DETACHED_BACKGROUND_FLAGS);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

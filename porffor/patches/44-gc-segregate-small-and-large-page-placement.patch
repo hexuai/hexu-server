@@ -1,0 +1,88 @@
+diff --git a/compiler/render.js b/compiler/render.js
+index 3b34fd8..98cf708 100644
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -3035,7 +3035,9 @@ static int porf_gc_full_due(i64 additional_claimed) {
+     (porf_heap_top > 1073741824u && claimed > porf_gc_near_limit_claim());
+ }
+ 
+-static u32 porf_gc_run_cursor = 0;
++// Keep small multi-page slabs (< 256 KiB) packed low-up and large transient spans
++// (>= 256 KiB) allocated top-down so pinned small slabs never fragment high free space.
++#define PORF_GC_LARGE_SPAN_PAGES 32u
+ 
+ // exact-size cache for common same-size churn
+ #define PORF_GC_RUN_CACHE_MAX 16u
+@@ -3068,18 +3070,53 @@ static u32 porf_gc_pool_run(u32 npg) {
+   u32 lo = 0;
+   const u32 base = porf_heap_base >> PORF_GC_SPAGE_SHIFT;
+   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
+-  u32 resume = porf_gc_run_cursor;
+-  if (resume < base || resume >= top) resume = base;
+-  const u32 wrap = top - resume >= npg - 1u ? resume + npg - 1u : top;
+-  for (int pass = 0; pass < 2 && lo == 0; pass++) {
+-    if (pass == 1 && resume == base) break;
+-    const u32 from = pass == 0 ? resume : base;
+-    const u32 until = pass == 0 ? top : wrap;
++  if (npg >= PORF_GC_LARGE_SPAN_PAGES) {
++    u32 run = 0;
++    for (u32 pg = top; pg > base; ) {
++      if ((pg & 63u) == 0u && pg >= base + 64u) {
++        const u64 word = porf_gc_free_pages[(pg - 64u) >> 6];
++        if (word == 0ull) {
++          run = 0;
++          pg -= 64u;
++          continue;
++        }
++        if (word == ~0ull) {
++          if (run + 64u >= npg) {
++            lo = pg - (npg - run);
++            break;
++          }
++          run += 64u;
++          pg -= 64u;
++          continue;
++        }
++      }
++      pg--;
++      if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) != 0u) {
++        if (++run == npg) { lo = pg; break; }
++      } else run = 0;
++    }
++  } else {
++    u32 from = porf_gc_free_page_cursor;
++    if (from < base || from >= top) from = base;
+     u32 run = 0, start = 0;
+-    for (u32 pg = from; pg < until; pg++) {
+-      if (run == 0 && (pg & 63u) == 0u && porf_gc_free_pages[pg >> 6] == 0ull) {
+-        pg += 63u;
+-        continue;
++    for (u32 pg = from; pg < top; pg++) {
++      if ((pg & 63u) == 0u) {
++        const u64 word = porf_gc_free_pages[pg >> 6];
++        if (word == 0ull) {
++          run = 0;
++          pg += 63u;
++          continue;
++        }
++        if (word == ~0ull && pg + 64u <= top) {
++          if (run == 0) start = pg;
++          if (run + 64u >= npg) {
++            lo = start;
++            break;
++          }
++          run += 64u;
++          pg += 63u;
++          continue;
++        }
+       }
+       if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) != 0u) {
+         if (run == 0) start = pg;
+@@ -3093,7 +3130,6 @@ static u32 porf_gc_pool_run(u32 npg) {
+       porf_gc_free_pages[pg >> 6] &= ~(1ull << (pg & 63u));
+       porf_gc_free_page_count--;
+     }
+-    porf_gc_run_cursor = lo + npg;
+   }
+   return lo;
+ }

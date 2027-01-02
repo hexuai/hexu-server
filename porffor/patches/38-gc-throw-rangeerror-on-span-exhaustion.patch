@@ -1,13 +1,39 @@
+diff --git a/compiler/render.js b/compiler/render.js
+index cbe3dd6..25b9a66 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
-@@ -3331,3 +3331,4 @@
+@@ -3273,7 +3273,8 @@ ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId) {
+   if (porf_gc_refill_window((i32)ci)) return porf_alloc(bytes, typeId);
+   fprintf(stderr, "porffor: out of memory (gc heap limit; req=%u live=%lluMB heap_top=%u)\\n",
      bytes, (unsigned long long)(porf_gc_live_bytes / 1048576ull), porf_heap_top);
 -  abort();
 +  // Throwing here would allocate another small object.
 +  exit(1);
  }
-@@ -3348,3 +3349,3 @@
+ 
+ static u32 porf_gc_span_alloc(u32 bytes, u32 typeId) {
+@@ -3290,7 +3291,23 @@ static u32 porf_gc_span_alloc(u32 bytes, u32 typeId) {
+     }
+     fprintf(stderr, "porffor: span allocation details (req=%u type=%u live_bytes=%llu free_pages=%u largest_free_run=%u)\\n",
        bytes, typeId, (unsigned long long)porf_gc_last_live_bytes, porf_gc_free_page_count, largest);
 -    abort();
-+    porf_throw_new(${TYPES.rangeerror}, 0);
++    char msg[124];
++    int n = snprintf(msg, sizeof(msg),
++      "Out of memory allocating %u-byte span (%u pages; largest free %u; free %u; live %lluMB)",
++      bytes, npg, largest, porf_gc_free_page_count, (unsigned long long)(porf_gc_last_live_bytes / 1048576ull));
++    u32 msgId = 0;
++    if (n > 0) {
++      if ((size_t)n >= sizeof(msg)) n = (int)(sizeof(msg) - 1);
++      const u32 msgBytes = 4u + (u32)n;
++      const u32 ci = porf_gc_cls_lut[(msgBytes + 7u) >> 3];
++      const u32 needPages = porf_gc_cls_pages[ci];
++      if (largest >= needPages || (u64)porf_heap_top + (u64)needPages * PORF_GC_SPAGE <= PORF_HEAP_LIMIT) {
++        msgId = porf_alloc(msgBytes, ${TYPES.bytestring});
++        *(u32*)(MEM + msgId) = (u32)n;
++        memcpy(MEM + msgId + 4, msg, (size_t)n);
++      }
++    }
++    porf_throw_new(${TYPES.rangeerror}, msgId);
    }
+   porf_gc_span_bytes += (i64)npg * (i64)PORF_GC_SPAGE;
+   porf_gc_page_kind[lo] = PORF_GC_PK_SPAN;

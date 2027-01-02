@@ -323,6 +323,8 @@ impl Backend for PaseoBackend {
         }
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(crate::WINDOWS_DETACHED_BACKGROUND_FLAGS);
         let child = cmd.spawn()?;
         Ok(Self {
             pid: child.id(),
