@@ -1,0 +1,80 @@
+diff --git a/runtime/node/child_process.js b/runtime/node/child_process.js
+index 75b3358..53ca624 100644
+--- a/runtime/node/child_process.js
++++ b/runtime/node/child_process.js
+@@ -213,7 +213,7 @@ static porf_spawn_sync *porf_sync_run(uv_process_options_t *options, i32 count,
+ `;
+ 
+ // the run holds the output until takeOutput
+-const runSync = (file, argv, envp, cwd, modes, input, inputLength, timeout, maxBuffer, killSignal, detached, uid, gid) => {
++const runSync = (file, argv, envp, cwd, modes, input, inputLength, timeout, maxBuffer, killSignal, detached, uid, gid, windowsHide) => {
+   let run = 0, pid = 0, status = 0, termSignal = 0, error = 0;
+   const count = modes.length;
+   Porffor.c`{
+@@ -224,7 +224,7 @@ const runSync = (file, argv, envp, cwd, modes, input, inputLength, timeout, maxB
+   o.args = (char**)(u64)porf_jv_val(${argv});
+   o.env = (char**)(u64)porf_jv_val(${envp});
+   o.cwd = *dir ? dir : NULL;
+-  o.flags = (porf_jv_val(${detached}) ? UV_PROCESS_DETACHED : 0) | (u >= 0 ? UV_PROCESS_SETUID : 0) | (g >= 0 ? UV_PROCESS_SETGID : 0);
++  o.flags = (porf_jv_val(${detached}) ? UV_PROCESS_DETACHED : 0) | (porf_jv_val(${windowsHide}) ? UV_PROCESS_WINDOWS_HIDE : 0) | (u >= 0 ? UV_PROCESS_SETUID : 0) | (g >= 0 ? UV_PROCESS_SETGID : 0);
+   o.uid = u;
+   o.gid = g;
+   porf_spawn_sync *r = porf_sync_run(&o, (i32)porf_jv_val(${count}), (i32*)porf_node_u8(${modes}), porf_node_u8(${input}), (size_t)porf_jv_val(${inputLength}), porf_jv_val(${timeout}), porf_jv_val(${maxBuffer}), (i32)porf_jv_val(${killSignal}));
+@@ -275,7 +275,7 @@ export const spawnSync = (file, args, options) => {
+   const argv = cStrings(execArgs), envp = cStrings(options.envPairs);
+   const { run, pid, status, signal, error } = runSync(
+     path, argv, envp, options.cwd ?? '', new Int32Array(modes), new Uint8Array(input.buffer, input.byteOffset, input.byteLength), input.byteLength,
+-    options.timeout ?? 0, options.maxBuffer, toSignal(options.killSignal ?? 'SIGTERM'), options.detached ? 1 : 0, options.uid ?? -1, options.gid ?? -1
++    options.timeout ?? 0, options.maxBuffer, toSignal(options.killSignal ?? 'SIGTERM'), options.detached ? 1 : 0, options.uid ?? -1, options.gid ?? -1, options.windowsHide ? 1 : 0
+   );
+   freeStrings(argv);
+   freeStrings(envp);
+@@ -372,7 +372,7 @@ export class ChildProcess extends EventEmitter {
+ 
+     const { path, argv: execArgs } = execTarget(file, args, options.cwd);
+     const argv = cStrings(execArgs), envp = cStrings(envPairs);
+-    const { err, pid } = uv.spawn(this._handle, path, argv, envp, options.cwd ?? '', modes, handles, options.detached ? 1 : 0, options.uid ?? -1, options.gid ?? -1);
++    const { err, pid } = uv.spawn(this._handle, path, argv, envp, options.cwd ?? '', modes, handles, options.detached ? 1 : 0, options.uid ?? -1, options.gid ?? -1, options.windowsHide ? 1 : 0);
+     freeStrings(argv);
+     freeStrings(envp);
+ 
+diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
+index a737034..3f2093b 100644
+--- a/runtime/node/internal/uv.js
++++ b/runtime/node/internal/uv.js
+@@ -183,7 +183,7 @@ static i32 porf_uv_queue(i32 id, void (*run)(void*), void *arg) {
+ }
+ 
+ // stdio modes: -1 a new pipe (pipes[i]), -2 ignored, -3 a new ipc pipe, -4 pipes[i]'s own fd, else that fd inherited, uid/gid -1 keep ours
+-static i32 porf_uv_spawn(porf_uv_handle *h, const char *file, char **args, char **env, const char *cwd, i32 count, const i32 *modes, porf_uv_handle **pipes, i32 detached, i32 uid, i32 gid, i32 *pid) {
++static i32 porf_uv_spawn(porf_uv_handle *h, const char *file, char **args, char **env, const char *cwd, i32 count, const i32 *modes, porf_uv_handle **pipes, i32 detached, i32 uid, i32 gid, i32 windows_hide, i32 *pid) {
+   uv_stdio_container_t *stdio = calloc(count, sizeof(uv_stdio_container_t));
+   for (i32 i = 0; i < count; i++) {
+     if (modes[i] == -1 || modes[i] == -3) {
+@@ -207,7 +207,7 @@ static i32 porf_uv_spawn(porf_uv_handle *h, const char *file, char **args, char
+   o.cwd = *cwd ? cwd : NULL;
+   o.stdio_count = count;
+   o.stdio = stdio;
+-  o.flags = (detached ? UV_PROCESS_DETACHED : 0) | (uid >= 0 ? UV_PROCESS_SETUID : 0) | (gid >= 0 ? UV_PROCESS_SETGID : 0);
++  o.flags = (detached ? UV_PROCESS_DETACHED : 0) | (windows_hide ? UV_PROCESS_WINDOWS_HIDE : 0) | (uid >= 0 ? UV_PROCESS_SETUID : 0) | (gid >= 0 ? UV_PROCESS_SETGID : 0);
+   o.uid = uid;
+   o.gid = gid;
+   // output written before the spawn comes before the child's
+@@ -444,7 +444,7 @@ const setStdio = (modes, handles, i, mode, handle) => {
+ };
+ 
+ // argv/envp: malloc'd nul-terminated char* arrays, modes/pipes: one per stdio fd. { err, pid }
+-export const spawn = (handle, file, argv, envp, cwd, modes, pipes, detached, uid, gid) => {
++export const spawn = (handle, file, argv, envp, cwd, modes, pipes, detached, uid, gid, windowsHide = 0) => {
+   let err = 0, pid = 0, cModes = 0, cPipes = 0;
+   const count = modes.length;
+   Porffor.c`${cModes} = (f64)(u64)malloc((size_t)porf_jv_val(${count}) * sizeof(i32));
+@@ -453,7 +453,7 @@ ${cPipes} = (f64)(u64)malloc((size_t)porf_jv_val(${count}) * sizeof(porf_uv_hand
+   Porffor.c`{
+   char *path = porf_node_bytes(${file}, NULL), *dir = porf_node_bytes(${cwd}, NULL);
+   i32 child = 0;
+-  ${err} = porf_uv_spawn(PORF_UV_H(${handle}), path, (char**)(u64)porf_jv_val(${argv}), (char**)(u64)porf_jv_val(${envp}), dir, (i32)porf_jv_val(${count}), (i32*)(u64)${cModes}, (porf_uv_handle**)(u64)${cPipes}, (i32)porf_jv_val(${detached}), (i32)porf_jv_val(${uid}), (i32)porf_jv_val(${gid}), &child);
++  ${err} = porf_uv_spawn(PORF_UV_H(${handle}), path, (char**)(u64)porf_jv_val(${argv}), (char**)(u64)porf_jv_val(${envp}), dir, (i32)porf_jv_val(${count}), (i32*)(u64)${cModes}, (porf_uv_handle**)(u64)${cPipes}, (i32)porf_jv_val(${detached}), (i32)porf_jv_val(${uid}), (i32)porf_jv_val(${gid}), (i32)porf_jv_val(${windowsHide}), &child);
+   ${pid} = child;
+   free(path);
+   free(dir);

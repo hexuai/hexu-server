@@ -18,6 +18,11 @@ use backend::paseo::{Launch, PaseoBackend};
 
 const RELEASE_TAG: Option<&str> = option_env!("HEXU_SERVER_RELEASE_TAG");
 
+/// Keeps Windows background daemon processes detached from the calling console
+/// without flashing a console window (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`).
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_DETACHED_BACKGROUND_FLAGS: u32 = 0x0800_0000 | 0x0000_0200;
+
 fn main() {
     crash::install();
     match run() {
@@ -63,7 +68,19 @@ fn run() -> io::Result<i32> {
         [serve, rest @ ..] if serve == "serve" => ("serve", rest),
         _ => {
             let cli = sibling(&exe, "hexu-paseo");
-            return passthrough(Command::new(cli).args(args));
+            let mut cmd = Command::new(cli);
+            cmd.args(&args);
+            #[cfg(windows)]
+            if matches!(args.first().and_then(|s| s.to_str()), Some("daemon"))
+                && matches!(
+                    args.get(1).and_then(|s| s.to_str()),
+                    Some("start" | "restart" | "reload")
+                )
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(WINDOWS_DETACHED_BACKGROUND_FLAGS);
+            }
+            return passthrough(&mut cmd);
         }
     };
     if options.iter().any(|option| option == "--help" || option == "-h") {
@@ -157,5 +174,22 @@ mod tests {
         );
         let gone = root.join("gone/hexu-server");
         assert_eq!(real_path(gone.clone()), gone);
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::WINDOWS_DETACHED_BACKGROUND_FLAGS;
+
+    #[test]
+    fn windows_detached_background_flags_avoid_mutually_exclusive_detached_process() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        assert_eq!(
+            WINDOWS_DETACHED_BACKGROUND_FLAGS,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        );
+        assert_eq!(WINDOWS_DETACHED_BACKGROUND_FLAGS & DETACHED_PROCESS, 0);
     }
 }

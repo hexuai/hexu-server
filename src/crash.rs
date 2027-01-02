@@ -64,6 +64,13 @@ pub struct Exit {
     pub code: Option<i64>,
 }
 
+/// Normal console/shutdown termination codes that are not crashes.
+/// Includes Windows `STATUS_CONTROL_C_EXIT` (0xC000013A unsigned and signed)
+/// and Unix shell-convention signal exits for SIGINT (130) and SIGTERM (143).
+pub fn is_normal_termination_exit_code(code: i64) -> bool {
+    matches!(code, 0 | 3_221_225_786 | -1_073_741_510 | 130 | 143)
+}
+
 impl Exit {
     pub fn of(status: ExitStatus) -> Self {
         #[cfg(unix)]
@@ -100,7 +107,11 @@ impl Exit {
     }
 
     pub fn has_failed(&self) -> bool {
-        self.fault().is_some() || self.signal.is_none() && self.code.is_some_and(|code| code != 0)
+        self.fault().is_some()
+            || self.signal.is_none()
+                && self
+                    .code
+                    .is_some_and(|code| !is_normal_termination_exit_code(code))
     }
 }
 
@@ -154,7 +165,12 @@ impl Crash {
                 (None, Some(code)) => format!("exit code {code}"),
                 _ => "an unknown status".to_owned(),
             };
-            format!("{} ended with {how}", self.process)
+            let subject = if self.process == "plugin" && !self.plugin_id.is_empty() {
+                format!("plugin {}", self.plugin_id)
+            } else {
+                self.process.clone()
+            };
+            format!("{subject} ended with {how}")
         } else {
             redact(&self.message)
         };
@@ -1001,5 +1017,24 @@ mod tests {
             .unwrap();
         }
         assert_eq!(records(dir.path()).len(), MOST_RECORDS);
+    }
+
+    #[test]
+    fn normal_termination_exit_codes_are_not_classified_as_crashes() {
+        for code in [0_i64, 3_221_225_786, -1_073_741_510, 130, 143] {
+            let ex = exit(None, Some(code));
+            assert!(!ex.has_failed(), "exit code {code} must not be a crash");
+        }
+        assert!(exit(None, Some(1)).has_failed());
+        assert!(exit(None, Some(0xC000_0005)).has_failed());
+        assert!(exit(None, Some(-1_073_741_819)).has_failed());
+
+        let plugin_crash = Crash {
+            process: "plugin".into(),
+            plugin_id: "subscriptions".into(),
+            exit: exit(None, Some(2)),
+            ..Crash::default()
+        };
+        assert_eq!(plugin_crash.message(), "plugin subscriptions ended with exit code 2");
     }
 }
