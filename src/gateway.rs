@@ -1,6 +1,9 @@
 use crate::{
     backend::{Backend, paseo::Launch},
-    handover::{self, ControlServer, TransferServer, WarmStandbyArgs},
+    handover::{
+        self, ControlServer, HandoverCapabilities, HandoverFsm, HandoverState, TransferServer,
+        WarmStandbyArgs,
+    },
     systemd,
 };
 use serde_json::{Value, json};
@@ -29,6 +32,8 @@ type ControlPeer = tokio::net::TcpStream;
 
 const BUFFER: usize = 64 * 1024;
 const DEFAULT_HANDOVER_TIMEOUT_MS: u64 = 120_000;
+const HANDOVER_CUTOVER_TIMEOUT: Duration = Duration::from_secs(25);
+const HANDOVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 async fn forward(mut client: TcpStream, endpoint: SocketAddr) -> io::Result<()> {
     client.set_nodelay(true)?;
@@ -51,14 +56,15 @@ fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
     socket.listen(1024)
 }
 
-#[cfg(not(unix))]
 async fn bind_with_retry(addr: SocketAddr, max_wait: Duration) -> io::Result<TcpListener> {
     let deadline = Instant::now() + max_wait;
+    let mut backoff = Duration::from_millis(5);
     loop {
         match bind(addr) {
             Ok(listener) => return Ok(listener),
             Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
-                sleep(Duration::from_millis(5)).await;
+                sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_millis(100));
             }
             Err(e) => return Err(e),
         }
@@ -80,6 +86,7 @@ struct WarmedPeer {
     new_pid: u32,
     warm_up_ms: u64,
     plugins_ready: bool,
+    scm_rights_supported: bool,
     xfer_stream: ControlPeer,
     caller: ControlPeer,
     standby_child: Child,
@@ -88,7 +95,7 @@ struct WarmedPeer {
 
 enum HandoverPhase1 {
     Ready(WarmedPeer),
-    Failed,
+    Failed(String),
 }
 
 /// Phase 1 warm-up runs concurrently with live traffic: old server NEVER stops accepting!
@@ -104,17 +111,19 @@ async fn run_phase1_warmup(
     let xfer = match TransferServer::bind(&launch.home, seq) {
         Ok(x) => x,
         Err(e) => {
+            let reason = format!("failed to open handover transfer channel: {e}");
             let _ = handover::send_json_line(
                 &mut caller,
                 &json!({
                     "ok": false,
+                    "state": HandoverState::RolledBack.as_str(),
                     "rolledBack": true,
                     "activePid": old_pid,
-                    "error": format!("failed to open handover transfer channel: {e}"),
+                    "error": reason,
                 }),
             )
             .await;
-            return HandoverPhase1::Failed;
+            return HandoverPhase1::Failed(reason);
         }
     };
 
@@ -128,17 +137,19 @@ async fn run_phase1_warmup(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            let reason = format!("failed to spawn replacement {}: {e}", binary.display());
             let _ = handover::send_json_line(
                 &mut caller,
                 &json!({
                     "ok": false,
+                    "state": HandoverState::RolledBack.as_str(),
                     "rolledBack": true,
                     "activePid": old_pid,
-                    "error": format!("failed to spawn replacement {}: {e}", binary.display()),
+                    "error": reason,
                 }),
             )
             .await;
-            return HandoverPhase1::Failed;
+            return HandoverPhase1::Failed(reason);
         }
     };
 
@@ -146,7 +157,7 @@ async fn run_phase1_warmup(
     let expected_token = xfer.token().to_owned();
     let start = Instant::now();
 
-    let outcome: Result<(u32, u64, bool, ControlPeer), String> = tokio::select! {
+    let outcome: Result<(u32, u64, bool, bool, ControlPeer), String> = tokio::select! {
         status = child.wait() => {
             match status {
                 Ok(s) => Err(format!("replacement exited during warm-up ({s})")),
@@ -180,21 +191,27 @@ async fn run_phase1_warmup(
                     .as_u64()
                     .unwrap_or_else(|| start.elapsed().as_millis() as u64);
                 let plugins_ready = msg["pluginsReady"].as_bool().unwrap_or(true);
-                return Ok((new_pid, warm_up_ms, plugins_ready, stream));
+                let scm_rights_supported = msg["capabilities"]["scmRights"]
+                    .as_bool()
+                    .unwrap_or(cfg!(unix));
+                return Ok((new_pid, warm_up_ms, plugins_ready, scm_rights_supported, stream));
             }
         } => accepted,
     };
 
     match outcome {
-        Ok((new_pid, warm_up_ms, plugins_ready, xfer_stream)) => HandoverPhase1::Ready(WarmedPeer {
-            new_pid,
-            warm_up_ms,
-            plugins_ready,
-            xfer_stream,
-            caller,
-            standby_child: child,
-            _xfer_server: xfer,
-        }),
+        Ok((new_pid, warm_up_ms, plugins_ready, scm_rights_supported, xfer_stream)) => {
+            HandoverPhase1::Ready(WarmedPeer {
+                new_pid,
+                warm_up_ms,
+                plugins_ready,
+                scm_rights_supported,
+                xfer_stream,
+                caller,
+                standby_child: child,
+                _xfer_server: xfer,
+            })
+        }
         Err(reason) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -202,13 +219,14 @@ async fn run_phase1_warmup(
                 &mut caller,
                 &json!({
                     "ok": false,
+                    "state": HandoverState::RolledBack.as_str(),
                     "rolledBack": true,
                     "activePid": old_pid,
                     "error": reason,
                 }),
             )
             .await;
-            HandoverPhase1::Failed
+            HandoverPhase1::Failed(reason)
         }
     }
 }
@@ -227,18 +245,26 @@ async fn connect_transfer(endpoint: &str) -> io::Result<ControlPeer> {
 /// Boots in warm-standby mode, warms backend + plugins, receives listener fd, and activates.
 async fn boot_warm_standby<B: Backend<Config = Launch>>(
     listen: Option<SocketAddr>,
-    config: Launch,
+    mut config: Launch,
     standby: WarmStandbyArgs,
 ) -> io::Result<(B, Option<TcpListener>, Option<SocketAddr>, Option<ControlServer>)> {
     let warm_start = Instant::now();
+    let warm_deadline_at = warm_start + Duration::from_secs(600);
+    let ready_server = TransferServer::bind(&config.home, 0).ok();
+    config.warm_ready_endpoint = ready_server.as_ref().map(|s| s.endpoint().to_owned());
     let mut backend = B::spawn(config, listen, true)?;
     let deadline = sleep(Duration::from_secs(600));
     tokio::pin!(deadline);
 
     let handover_token = backend.handover_token().to_owned();
+    let mut endpoint_backoff = Duration::from_millis(15);
+    let mut legacy_endpoint: Option<SocketAddr> = None;
+
     let plugins_ready = loop {
-        let probe = backend.endpoint().ok();
         let token = handover_token.as_str();
+        let remaining_ms = warm_deadline_at
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
         tokio::select! {
             status = backend.wait() => {
                 let code = status.map(exit_code).unwrap_or(1);
@@ -248,16 +274,56 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
                 let _ = backend.shutdown().await;
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "backend warm-up timed out"));
             }
-            status = async {
-                if let Some(addr) = probe
-                    && let Ok(res) = timeout(Duration::from_secs(2), B::warm_status(addr, token)).await
-                {
+            // Primary path: single-shot event-driven readiness push from backend (zero polling).
+            pushed = async {
+                let Some(server) = ready_server.as_ref() else {
+                    return std::future::pending::<io::Result<Value>>().await;
+                };
+                loop {
+                    let mut stream = server.accept().await?;
+                    if let Ok(Ok(msg)) = timeout(Duration::from_secs(5), handover::read_json_line(&mut stream)).await {
+                        let got = msg["token"].as_str().unwrap_or("");
+                        if handover::constant_time_eq(got, token) {
+                            return Ok(msg);
+                        }
+                    }
+                }
+            } => {
+                if let Ok(msg) = pushed {
+                    let fatal = msg["fatal"].as_bool().unwrap_or(false);
+                    if fatal {
+                        let _ = backend.shutdown().await;
+                        return Err(io::Error::other(
+                            msg["error"]
+                                .as_str()
+                                .unwrap_or("required plugin failed during warm-up")
+                                .to_owned(),
+                        ));
+                    }
+                    if msg["ready"].as_bool().unwrap_or(false) {
+                        break msg["plugins"]["ready"].as_bool().unwrap_or(true);
+                    }
+                }
+            }
+            // Fallback for older/mock backends without push notification: single-shot HTTP wait.
+            fallback = async {
+                if let Some(addr) = legacy_endpoint {
+                    let res = B::warm_ready(addr, token, remaining_ms.max(1_000)).await;
+                    if res.is_err() {
+                        sleep(Duration::from_millis(50)).await;
+                    }
                     return Some(res);
                 }
-                sleep(Duration::from_millis(20)).await;
+                if let Ok(addr) = backend.endpoint() {
+                    legacy_endpoint = Some(addr);
+                    let res = B::warm_ready(addr, token, remaining_ms.max(1_000)).await;
+                    return Some(res);
+                }
+                sleep(endpoint_backoff).await;
+                endpoint_backoff = (endpoint_backoff * 2).min(Duration::from_millis(250));
                 None
             } => {
-                match status {
+                match fallback {
                     Some(Ok(ws)) if ws.fatal => {
                         let _ = backend.shutdown().await;
                         return Err(io::Error::other(
@@ -270,7 +336,9 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
             }
         }
     };
+    drop(ready_server);
 
+    let caps = HandoverCapabilities::detect();
     let warm_up_ms = warm_start.elapsed().as_millis() as u64;
     let mut xfer = connect_transfer(&standby.endpoint).await?;
     handover::send_json_line(
@@ -281,12 +349,13 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
             "pid": std::process::id(),
             "warmUpMs": warm_up_ms,
             "pluginsReady": plugins_ready,
+            "capabilities": caps.to_json(),
         }),
     )
     .await?;
 
     #[cfg(unix)]
-    let (commit_msg, listener) = timeout(
+    let (commit_msg, mut listener) = timeout(
         Duration::from_secs(30),
         handover::recv_commit_with_fd(&xfer),
     )
@@ -294,21 +363,13 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for handover commit"))??;
 
     #[cfg(not(unix))]
-    let (commit_msg, listener) = {
+    let (commit_msg, mut listener): (Value, Option<TcpListener>) = {
         let msg = timeout(Duration::from_secs(30), handover::read_json_line(&mut xfer))
             .await
             .map_err(|_| {
                 io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for handover commit")
             })??;
-        let bind_addr = msg["listen"]
-            .as_str()
-            .and_then(|s| s.parse::<SocketAddr>().ok())
-            .or(listen);
-        let listener = match bind_addr {
-            Some(addr) => Some(bind_with_retry(addr, Duration::from_secs(5)).await?),
-            None => None,
-        };
-        (msg, listener)
+        (msg, None)
     };
 
     let step = commit_msg["step"].as_str().unwrap_or("");
@@ -318,6 +379,15 @@ async fn boot_warm_standby<B: Backend<Config = Launch>>(
             io::ErrorKind::InvalidData,
             format!("unexpected handover commit step: {step}"),
         ));
+    }
+    if step == "commit_bind" && listener.is_none() {
+        let bind_addr = commit_msg["listen"]
+            .as_str()
+            .and_then(|s| s.parse::<SocketAddr>().ok())
+            .or(listen);
+        if let Some(addr) = bind_addr {
+            listener = Some(bind_with_retry(addr, Duration::from_secs(5)).await?);
+        }
     }
 
     let public = listener.as_ref().map(TcpListener::local_addr).transpose()?;
@@ -395,7 +465,7 @@ pub async fn run<B: Backend<Config = Launch>>(
     let mut connections = JoinSet::new();
     let deadline = sleep(Duration::from_secs(600));
     tokio::pin!(deadline);
-    let mut handover_seq: u64 = 0;
+    let mut handover_fsm = HandoverFsm::new(HandoverCapabilities::detect());
     let mut pending_handover: Option<oneshot::Receiver<HandoverPhase1>> = None;
 
     let result: io::Result<ExitStatus> = loop {
@@ -465,25 +535,14 @@ pub async fn run<B: Backend<Config = Launch>>(
                                 &json!({
                                     "ok": true,
                                     "pid": std::process::id(),
+                                    "state": handover_fsm.state().as_str(),
+                                    "capabilities": handover_fsm.capabilities().to_json(),
                                     "listen": public.map(|a| a.to_string()),
                                 }),
                             )
                             .await;
                         }
                         Some("handover") => {
-                            if pending_handover.is_some() {
-                                let _ = handover::send_json_line(
-                                    &mut peer,
-                                    &json!({
-                                        "ok": false,
-                                        "rolledBack": true,
-                                        "activePid": std::process::id(),
-                                        "error": "another warm handover is already in progress",
-                                    }),
-                                )
-                                .await;
-                                continue;
-                            }
                             let binary = req["binary"]
                                 .as_str()
                                 .filter(|s| !s.is_empty())
@@ -492,8 +551,24 @@ pub async fn run<B: Backend<Config = Launch>>(
                             let timeout_ms = req["timeoutMs"]
                                 .as_u64()
                                 .unwrap_or(DEFAULT_HANDOVER_TIMEOUT_MS);
-                            handover_seq += 1;
-                            let seq = handover_seq;
+                            let wait_limit = Duration::from_millis(timeout_ms.clamp(1_000, 600_000));
+                            let seq = match handover_fsm.begin_warming(Instant::now(), wait_limit) {
+                                Ok(seq) => seq,
+                                Err(err) => {
+                                    let _ = handover::send_json_line(
+                                        &mut peer,
+                                        &json!({
+                                            "ok": false,
+                                            "state": handover_fsm.state().as_str(),
+                                            "rolledBack": true,
+                                            "activePid": std::process::id(),
+                                            "error": err,
+                                        }),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                            };
                             let launch_clone = launch_template.clone();
                             let (tx, rx) = oneshot::channel();
                             pending_handover = Some(rx);
@@ -522,27 +597,57 @@ pub async fn run<B: Backend<Config = Launch>>(
             }
             phase1 = async { pending_handover.as_mut().unwrap().await }, if pending_handover.is_some() => {
                 pending_handover = None;
-                let Ok(HandoverPhase1::Ready(mut warmed)) = phase1 else {
-                    // Phase 1 rolled back cleanly; old gateway never stopped serving!
-                    continue;
+                let mut warmed = match phase1 {
+                    Ok(HandoverPhase1::Ready(warmed)) => warmed,
+                    Ok(HandoverPhase1::Failed(reason)) => {
+                        let _ = handover_fsm.rollback(reason);
+                        continue;
+                    }
+                    Err(_) => {
+                        let _ = handover_fsm.rollback("warm-up worker channel closed");
+                        continue;
+                    }
                 };
-                // Phase 2: Atomic socket & ownership cutover.
+                if let Err(err) = handover_fsm.mark_ready(Instant::now(), HANDOVER_CUTOVER_TIMEOUT) {
+                    let _ = warmed.standby_child.kill().await;
+                    let _ = warmed.standby_child.wait().await;
+                    let _ = handover::send_json_line(
+                        &mut warmed.caller,
+                        &json!({
+                            "ok": false,
+                            "state": handover_fsm.state().as_str(),
+                            "rolledBack": true,
+                            "activePid": std::process::id(),
+                            "error": err,
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+
+                // Phase 2: Atomic socket & ownership cutover gated by host SCM_RIGHTS capability.
                 let cutover_start = Instant::now();
+                let use_scm_rights = handover_fsm.capabilities().scm_rights && warmed.scm_rights_supported;
                 let _ = timeout(Duration::from_secs(10), backend.quiesce()).await;
 
-                #[cfg(unix)]
-                let commit_res = handover::send_commit_with_fd(
-                    &warmed.xfer_stream,
-                    &json!({
-                        "step": "commit",
-                        "listen": public.map(|a| a.to_string()),
-                    }),
-                    listener.as_ref().map(|l| l.as_fd()),
-                )
-                .await;
-
-                #[cfg(not(unix))]
-                let commit_res = {
+                let commit_res = if use_scm_rights {
+                    #[cfg(unix)]
+                    {
+                        handover::send_commit_with_fd(
+                            &warmed.xfer_stream,
+                            &json!({
+                                "step": "commit",
+                                "listen": public.map(|a| a.to_string()),
+                            }),
+                            listener.as_ref().map(|l| l.as_fd()),
+                        )
+                        .await
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        unreachable!("scm_rights capability is false on non-Unix")
+                    }
+                } else {
                     drop(listener.take());
                     handover::send_json_line(
                         &mut warmed.xfer_stream,
@@ -554,9 +659,12 @@ pub async fn run<B: Backend<Config = Launch>>(
                     .await
                 };
 
+                let ack_wait = handover_fsm
+                    .remaining_cutover(Instant::now())
+                    .min(Duration::from_secs(15));
                 let ack_res: io::Result<Value> = match commit_res {
                     Ok(()) => timeout(
-                        Duration::from_secs(15),
+                        ack_wait,
                         handover::read_json_line(&mut warmed.xfer_stream),
                     )
                     .await
@@ -567,25 +675,50 @@ pub async fn run<B: Backend<Config = Launch>>(
 
                 match ack_res {
                     Ok(ack) if ack["step"].as_str() == Some("ack") => {
+                        if let Err(err) = handover_fsm.commit_handover(Instant::now(), HANDOVER_DRAIN_TIMEOUT) {
+                            let _ = warmed.standby_child.kill().await;
+                            let _ = warmed.standby_child.wait().await;
+                            if listener.is_none()
+                                && let Some(addr) = public
+                            {
+                                listener = bind_with_retry(addr, Duration::from_secs(2)).await.ok();
+                            }
+                            let _ = handover::send_json_line(
+                                &mut warmed.caller,
+                                &json!({
+                                    "ok": false,
+                                    "state": handover_fsm.state().as_str(),
+                                    "rolledBack": listener.is_some() || public.is_none(),
+                                    "activePid": std::process::id(),
+                                    "error": err,
+                                }),
+                            )
+                            .await;
+                            continue;
+                        }
                         let cutover_ms = cutover_start.elapsed().as_millis() as u64;
                         systemd::notify_handover(warmed.new_pid);
                         let _ = handover::send_json_line(
                             &mut warmed.caller,
                             &json!({
                                 "ok": true,
+                                "state": handover_fsm.state().as_str(),
                                 "previousPid": std::process::id(),
                                 "newPid": warmed.new_pid,
                                 "warmUpMs": warmed.warm_up_ms,
                                 "cutoverMs": cutover_ms,
                                 "pluginsReady": warmed.plugins_ready,
+                                "scmRightsUsed": use_scm_rights,
                             }),
                         )
                         .await;
-                        // Handover committed: release our duplicate fd, drain, shut down old backend, exit 0.
+                        // Handover committed: transition to Draining, release fd, drain, exit 0.
+                        let _ = handover_fsm.begin_draining();
                         drop(listener.take());
                         drop(control.take());
                         let _ = backend.shutdown().await;
-                        let _ = timeout(Duration::from_secs(1), async {
+                        let drain_wait = handover_fsm.remaining_drain(Instant::now());
+                        let _ = timeout(drain_wait, async {
                             while connections.join_next().await.is_some() {}
                         })
                         .await;
@@ -594,11 +727,18 @@ pub async fn run<B: Backend<Config = Launch>>(
                     Ok(_) | Err(_) => {
                         let _ = warmed.standby_child.kill().await;
                         let _ = warmed.standby_child.wait().await;
+                        let _ = handover_fsm.rollback("replacement failed to acknowledge handover activation");
+                        if listener.is_none()
+                            && let Some(addr) = public
+                        {
+                            listener = bind_with_retry(addr, Duration::from_secs(2)).await.ok();
+                        }
                         let _ = handover::send_json_line(
                             &mut warmed.caller,
                             &json!({
                                 "ok": false,
-                                "rolledBack": false,
+                                "state": handover_fsm.state().as_str(),
+                                "rolledBack": listener.is_some() || public.is_none(),
                                 "activePid": std::process::id(),
                                 "error": "replacement failed to acknowledge handover activation",
                             }),

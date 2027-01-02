@@ -643,7 +643,9 @@ async fn warm_handover_transfers_listener_fd_and_notifies_systemd() {
                         return;
                     };
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    let resp = if req.starts_with("GET /api/internal/warm-status ") {
+                    let resp = if req.starts_with("GET /api/internal/warm-status ")
+                        || req.starts_with("GET /api/internal/warm-ready")
+                    {
                         r#"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"ready":true,"standby":true,"activated":false,"fatal":false,"plugins":{"ready":true}}"#.replace("\\r\\n", "\r\n")
                     } else if req.starts_with("POST /api/internal/warm-activate ") {
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"activated\":true}".to_owned()

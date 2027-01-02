@@ -19,6 +19,11 @@ pub trait Backend: Sized {
     async fn health_check(endpoint: SocketAddr) -> io::Result<()>;
     fn handover_token(&self) -> &str;
     async fn warm_status(endpoint: SocketAddr, token: &str) -> io::Result<WarmStatus>;
+    async fn warm_ready(
+        endpoint: SocketAddr,
+        token: &str,
+        timeout_ms: u64,
+    ) -> io::Result<WarmStatus>;
     async fn activate(&self) -> io::Result<()>;
     async fn quiesce(&self) -> io::Result<()>;
     fn reload(&self) -> io::Result<()>;

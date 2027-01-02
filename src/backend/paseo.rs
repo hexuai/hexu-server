@@ -28,6 +28,7 @@ pub struct Launch {
     pub listen: Option<String>,
     pub args: Vec<OsString>,
     pub warm_standby: Option<handover::WarmStandbyArgs>,
+    pub warm_ready_endpoint: Option<String>,
 }
 
 impl Launch {
@@ -110,6 +111,7 @@ impl Launch {
             listen,
             args,
             warm_standby,
+            warm_ready_endpoint: None,
         })
     }
 
@@ -293,11 +295,15 @@ impl Backend for PaseoBackend {
             )
             .env("HEXU_HANDOVER_TOKEN", &handover_token)
             .env_remove("HEXU_WARM_STANDBY")
+            .env_remove("HEXU_WARM_READY_ENDPOINT")
             .env_remove("HEXU_GATEWAY_LISTEN")
             .env_remove("HEXU_GATEWAY_PORT_FILE")
             .kill_on_drop(true);
         if warm_standby {
             cmd.env("HEXU_WARM_STANDBY", "1");
+            if let Some(ref ready_ep) = config.warm_ready_endpoint {
+                cmd.env("HEXU_WARM_READY_ENDPOINT", ready_ep);
+            }
         }
         if let Some(listen) = config.listen {
             cmd.env("PASEO_LISTEN", listen);
@@ -363,6 +369,31 @@ impl Backend for PaseoBackend {
                 error: None,
                 plugins_ready: true,
             });
+        }
+        let val: Value = serde_json::from_slice(&body)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let ready = val["ready"].as_bool().unwrap_or(false);
+        let fatal = code == 503 || val["fatal"].as_bool().unwrap_or(false);
+        let error = val["error"].as_str().map(String::from);
+        let plugins_ready = val["plugins"]["ready"].as_bool().unwrap_or(ready);
+        Ok(WarmStatus {
+            ready,
+            fatal,
+            error,
+            plugins_ready,
+        })
+    }
+
+    async fn warm_ready(
+        endpoint: SocketAddr,
+        token: &str,
+        timeout_ms: u64,
+    ) -> io::Result<WarmStatus> {
+        let clamped = timeout_ms.min(600_000);
+        let path = format!("/api/internal/warm-ready?timeoutMs={clamped}");
+        let (code, body) = internal_http_request(endpoint, "GET", &path, token).await?;
+        if code == 404 {
+            return Self::warm_status(endpoint, token).await;
         }
         let val: Value = serde_json::from_slice(&body)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;

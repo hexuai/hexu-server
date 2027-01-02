@@ -10,7 +10,7 @@ use std::{
     io,
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -29,6 +29,194 @@ use tokio::net::{TcpListener as ControlListener, TcpStream as ControlStream};
 
 const PROTOCOL_VERSION: u32 = 1;
 const RECORD_FILE: &str = "handover.json";
+
+/// Deterministic handover lifecycle states (`updates.replacement` v1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoverState {
+    Idle,
+    Warming,
+    Ready,
+    HandedOver,
+    Draining,
+    RolledBack,
+}
+
+impl HandoverState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Warming => "warming",
+            Self::Ready => "ready",
+            Self::HandedOver => "handed_over",
+            Self::Draining => "draining",
+            Self::RolledBack => "rolled_back",
+        }
+    }
+}
+
+/// Host handover capabilities negotiated strictly inside `hexu-server`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandoverCapabilities {
+    /// True on Unix when `SCM_RIGHTS` listener fd transfer is enabled.
+    pub scm_rights: bool,
+    /// True when event-driven single-shot warm-readiness notifications are supported.
+    pub single_shot_ready: bool,
+}
+
+impl HandoverCapabilities {
+    pub fn detect() -> Self {
+        let scm_rights =
+            cfg!(unix) && env::var("HEXU_HANDOVER_DISABLE_SCM_RIGHTS").as_deref() != Ok("1");
+        Self {
+            scm_rights,
+            single_shot_ready: true,
+        }
+    }
+
+    pub fn to_json(self) -> Value {
+        json!({
+            "scmRights": self.scm_rights,
+            "singleShotReady": self.single_shot_ready,
+        })
+    }
+}
+
+/// Single-owner deterministic FSM with monotonic deadlines for warm handover.
+#[derive(Debug)]
+pub struct HandoverFsm {
+    state: HandoverState,
+    seq: u64,
+    capabilities: HandoverCapabilities,
+    warmup_deadline: Option<Instant>,
+    cutover_deadline: Option<Instant>,
+    drain_deadline: Option<Instant>,
+    last_error: Option<String>,
+}
+
+impl HandoverFsm {
+    pub fn new(capabilities: HandoverCapabilities) -> Self {
+        Self {
+            state: HandoverState::Idle,
+            seq: 0,
+            capabilities,
+            warmup_deadline: None,
+            cutover_deadline: None,
+            drain_deadline: None,
+            last_error: None,
+        }
+    }
+
+    pub fn state(&self) -> HandoverState {
+        self.state
+    }
+
+    pub fn capabilities(&self) -> HandoverCapabilities {
+        self.capabilities
+    }
+
+    #[cfg(test)]
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Transitions `Idle | RolledBack -> Warming` with a monotonic warm-up deadline.
+    pub fn begin_warming(&mut self, now: Instant, warmup_timeout: Duration) -> Result<u64, String> {
+        match self.state {
+            HandoverState::Idle | HandoverState::RolledBack => {
+                self.seq += 1;
+                self.state = HandoverState::Warming;
+                self.warmup_deadline = Some(now + warmup_timeout);
+                self.cutover_deadline = None;
+                self.drain_deadline = None;
+                self.last_error = None;
+                Ok(self.seq)
+            }
+            other => Err(format!(
+                "cannot start warm handover while in state {}",
+                other.as_str()
+            )),
+        }
+    }
+
+    /// Transitions `Warming -> Ready` if the monotonic warm-up deadline has not expired.
+    pub fn mark_ready(&mut self, now: Instant, cutover_timeout: Duration) -> Result<(), String> {
+        if self.state != HandoverState::Warming {
+            return Err(format!(
+                "invalid handover transition {} -> ready",
+                self.state.as_str()
+            ));
+        }
+        if let Some(deadline) = self.warmup_deadline
+            && now > deadline
+        {
+            let msg = "replacement exceeded warm-up deadline".to_owned();
+            let _ = self.rollback(msg.clone());
+            return Err(msg);
+        }
+        self.state = HandoverState::Ready;
+        self.cutover_deadline = Some(now + cutover_timeout);
+        Ok(())
+    }
+
+    /// Transitions `Ready -> HandedOver` if the monotonic cutover deadline has not expired.
+    pub fn commit_handover(&mut self, now: Instant, drain_timeout: Duration) -> Result<(), String> {
+        if self.state != HandoverState::Ready {
+            return Err(format!(
+                "invalid handover transition {} -> handed_over",
+                self.state.as_str()
+            ));
+        }
+        if let Some(deadline) = self.cutover_deadline
+            && now > deadline
+        {
+            let msg = "replacement exceeded cutover deadline".to_owned();
+            let _ = self.rollback(msg.clone());
+            return Err(msg);
+        }
+        self.state = HandoverState::HandedOver;
+        self.drain_deadline = Some(now + drain_timeout);
+        Ok(())
+    }
+
+    /// Transitions `HandedOver -> Draining` once the replacement owns client traffic.
+    pub fn begin_draining(&mut self) -> Result<(), String> {
+        if self.state != HandoverState::HandedOver {
+            return Err(format!(
+                "invalid handover transition {} -> draining",
+                self.state.as_str()
+            ));
+        }
+        self.state = HandoverState::Draining;
+        Ok(())
+    }
+
+    /// Transitions `Warming | Ready -> RolledBack`; disallowed after commit.
+    pub fn rollback(&mut self, reason: impl Into<String>) -> Result<(), String> {
+        match self.state {
+            HandoverState::Warming | HandoverState::Ready => {
+                self.state = HandoverState::RolledBack;
+                self.warmup_deadline = None;
+                self.cutover_deadline = None;
+                self.last_error = Some(reason.into());
+                Ok(())
+            }
+            other => Err(format!(
+                "cannot roll back handover from state {}",
+                other.as_str()
+            )),
+        }
+    }
+
+    pub fn remaining_cutover(&self, now: Instant) -> Duration {
+        self.cutover_deadline
+            .map_or(Duration::ZERO, |d| d.saturating_duration_since(now))
+    }
+
+    pub fn remaining_drain(&self, now: Instant) -> Duration {
+        self.drain_deadline
+            .map_or(Duration::ZERO, |d| d.saturating_duration_since(now))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct WarmStandbyArgs {
@@ -148,12 +336,14 @@ pub fn record_path(home: &Path) -> PathBuf {
 pub fn write_record(home: &Path, record: &HandoverRecord) -> io::Result<()> {
     fs::create_dir_all(home)?;
     let path = record_path(home);
+    let caps = HandoverCapabilities::detect();
     let body = serde_json::to_vec(&json!({
         "protocol": PROTOCOL_VERSION,
         "pid": record.pid,
         "endpoint": record.endpoint,
         "token": record.token,
         "listen": record.listen,
+        "capabilities": caps.to_json(),
     }))
     .map_err(io::Error::other)?;
     let tmp = home.join(format!(".handover.{}.tmp", std::process::id()));
@@ -619,6 +809,62 @@ async fn request_handover(
         timeout(total_wait, read_json_line(&mut stream))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handover timed out"))?
+    }
+}
+
+#[cfg(test)]
+mod fsm_tests {
+    use super::*;
+
+    #[test]
+    fn fsm_enforces_deterministic_lifecycle_and_monotonic_deadlines() {
+        let caps = HandoverCapabilities {
+            scm_rights: true,
+            single_shot_ready: true,
+        };
+        let mut fsm = HandoverFsm::new(caps);
+        assert_eq!(fsm.state(), HandoverState::Idle);
+
+        // Illegal transitions from Idle are rejected.
+        assert!(fsm.mark_ready(Instant::now(), Duration::from_secs(5)).is_err());
+        assert!(fsm.commit_handover(Instant::now(), Duration::from_secs(1)).is_err());
+        assert!(fsm.begin_draining().is_err());
+        assert!(fsm.rollback("nope").is_err());
+
+        let t0 = Instant::now();
+        assert_eq!(fsm.begin_warming(t0, Duration::from_secs(30)).unwrap(), 1);
+        assert_eq!(fsm.state(), HandoverState::Warming);
+        // Concurrent handover rejected while Warming.
+        assert!(fsm.begin_warming(t0, Duration::from_secs(30)).is_err());
+
+        // Warm-up deadline exceeded triggers clean rollback.
+        let expired = t0 + Duration::from_secs(31);
+        assert!(fsm.mark_ready(expired, Duration::from_secs(15)).is_err());
+        assert_eq!(fsm.state(), HandoverState::RolledBack);
+        assert!(fsm.last_error().is_some());
+
+        // Can re-enter Warming cleanly after RolledBack.
+        let t1 = Instant::now();
+        assert_eq!(fsm.begin_warming(t1, Duration::from_secs(30)).unwrap(), 2);
+        fsm.mark_ready(t1 + Duration::from_secs(2), Duration::from_secs(15))
+            .unwrap();
+        assert_eq!(fsm.state(), HandoverState::Ready);
+
+        // Mid-cutover rollback allowed before commit, then another full happy path.
+        fsm.rollback("ack failed").unwrap();
+        assert_eq!(fsm.state(), HandoverState::RolledBack);
+
+        let t2 = Instant::now();
+        assert_eq!(fsm.begin_warming(t2, Duration::from_secs(30)).unwrap(), 3);
+        fsm.mark_ready(t2 + Duration::from_millis(50), Duration::from_secs(15))
+            .unwrap();
+        fsm.commit_handover(t2 + Duration::from_millis(80), Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(fsm.state(), HandoverState::HandedOver);
+        // Rollback after commit is forbidden.
+        assert!(fsm.rollback("too late").is_err());
+        fsm.begin_draining().unwrap();
+        assert_eq!(fsm.state(), HandoverState::Draining);
     }
 }
 
