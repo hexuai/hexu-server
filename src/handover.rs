@@ -584,6 +584,20 @@ pub fn initial_ownership_state(home: &Path, listen: Option<String>) -> io::Resul
     with_commit_lock(home, || {
         let current = read_optional_commit_receipt(home)?;
         let control = read_record(home).ok();
+        #[cfg(unix)]
+        for pid in current.iter().map(|r| r.owner_pid).chain(control.iter().map(|r| r.pid)) {
+            let pid = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid gateway PID"))?;
+            match rustix::process::test_kill_process(pid) {
+                Err(rustix::io::Errno::SRCH) => {}
+                Ok(()) | Err(rustix::io::Errno::PERM) => {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, "a gateway still owns the ledger"));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let receipt_epoch = current
             .as_ref()
             .map_or(0, |r| r.handover_epoch.max(r.owner_epoch));
@@ -763,6 +777,7 @@ pub fn cas_abort_fence(
                     ReceiptStatus::Claiming => {
                         let aborted = CommitReceipt {
                             status: ReceiptStatus::Aborted,
+                            owner_pid: old_owner_pid,
                             committed_at_ms: now_unix_ms(),
                             ..existing.clone()
                         };
@@ -1575,6 +1590,16 @@ mod fsm_tests {
         fsm_deg.mark_degraded("quiesce failed").unwrap();
         assert_eq!(fsm_deg.state(), HandoverState::Degraded);
         assert!(fsm_deg.begin_warming(t3, Duration::from_secs(30)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_start_cannot_replace_a_live_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = initial_ownership_state(dir.path(), None).unwrap();
+        let error = initial_ownership_state(dir.path(), None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(read_commit_receipt(dir.path()).unwrap(), old);
     }
 
     #[test]
