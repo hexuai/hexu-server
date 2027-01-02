@@ -4,7 +4,9 @@ mod capability_scope;
 mod crash;
 mod daemon_log;
 mod gateway;
+mod handover;
 mod listener_config;
+mod systemd;
 
 use std::{
     env, fs, io,
@@ -47,6 +49,13 @@ fn run() -> io::Result<i32> {
             println!("{tag}");
         }
         return Ok(status.code().unwrap_or(1));
+    }
+
+    if let [daemon, sub, rest @ ..] = args.as_slice()
+        && daemon == "daemon"
+        && sub == "handover"
+    {
+        return handover::run_cli(rest);
     }
 
     let (name, options) = match args.as_slice() {

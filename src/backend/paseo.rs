@@ -1,7 +1,8 @@
-use super::Backend;
-use crate::daemon_log::Watcher;
+use super::{Backend, WarmStatus};
+use crate::{daemon_log::Watcher, handover};
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process};
+use serde_json::Value;
 use std::{
     env,
     ffi::OsString,
@@ -19,11 +20,14 @@ use tokio::{
     time::timeout,
 };
 
+#[derive(Clone)]
 pub struct Launch {
+    pub exe: PathBuf,
     supervisor: PathBuf,
-    home: PathBuf,
-    listen: Option<String>,
-    args: Vec<OsString>,
+    pub home: PathBuf,
+    pub listen: Option<String>,
+    pub args: Vec<OsString>,
+    pub warm_standby: Option<handover::WarmStandbyArgs>,
 }
 
 impl Launch {
@@ -31,13 +35,18 @@ impl Launch {
         let mut home = env::var_os("PASEO_HOME").filter(|v| !v.to_string_lossy().trim().is_empty());
         let mut listen = env::var("PASEO_LISTEN").ok();
         let mut args = Vec::new();
+        let mut warm_endpoint: Option<String> = None;
+        let mut warm_token: Option<String> = None;
         let mut iter = options.iter();
         while let Some(arg) = iter.next() {
             let raw = arg.to_string_lossy();
             let (key, value) = raw
                 .split_once('=')
                 .map_or((&*raw, None), |(k, v)| (k, Some(v)));
-            if !matches!(key, "--home" | "--listen" | "--port") {
+            if !matches!(
+                key,
+                "--home" | "--listen" | "--port" | "--warm-handover" | "--warm-token"
+            ) {
                 args.push(arg.clone());
                 continue;
             }
@@ -55,15 +64,39 @@ impl Launch {
                         .map_err(|_| invalid("invalid --port"))?;
                     listen = Some(format!("127.0.0.1:{port}"));
                 }
-                _ => {
+                "--listen" => {
                     listen = Some(
                         value
                             .into_string()
                             .map_err(|_| invalid("invalid --listen"))?,
                     )
                 }
+                "--warm-handover" => {
+                    warm_endpoint = Some(
+                        value
+                            .into_string()
+                            .map_err(|_| invalid("invalid --warm-handover"))?,
+                    )
+                }
+                "--warm-token" => {
+                    warm_token = Some(
+                        value
+                            .into_string()
+                            .map_err(|_| invalid("invalid --warm-token"))?,
+                    )
+                }
+                _ => unreachable!(),
             }
         }
+        let warm_standby = match (warm_endpoint, warm_token) {
+            (Some(endpoint), Some(token)) => Some(handover::WarmStandbyArgs { endpoint, token }),
+            (None, None) => None,
+            _ => {
+                return Err(invalid(
+                    "--warm-handover and --warm-token must be provided together",
+                ));
+            }
+        };
         let mut home = PathBuf::from(home.unwrap_or_else(|| "~/.paseo".into()));
         if let Ok(path) = home.strip_prefix("~") {
             home = env::home_dir()
@@ -72,10 +105,39 @@ impl Launch {
         }
         Ok(Self {
             supervisor: crate::sibling(&exe, "hexu-paseo-daemon"),
+            exe,
             home: std::path::absolute(home)?,
             listen,
             args,
+            warm_standby,
         })
+    }
+
+    pub fn replacement_args(
+        &self,
+        xfer_endpoint: &str,
+        xfer_token: &str,
+        public: Option<SocketAddr>,
+    ) -> Vec<OsString> {
+        let mut out = vec![
+            OsString::from("daemon"),
+            OsString::from("run"),
+            OsString::from("--home"),
+            self.home.as_os_str().to_owned(),
+            OsString::from("--warm-handover"),
+            OsString::from(xfer_endpoint),
+            OsString::from("--warm-token"),
+            OsString::from(xfer_token),
+        ];
+        if let Some(addr) = public {
+            out.push(OsString::from("--listen"));
+            out.push(OsString::from(addr.to_string()));
+        } else if let Some(listen) = &self.listen {
+            out.push(OsString::from("--listen"));
+            out.push(OsString::from(listen));
+        }
+        out.extend(self.args.iter().cloned());
+        out
     }
 
     pub fn listen(&self) -> io::Result<Option<SocketAddr>> {
@@ -148,10 +210,43 @@ fn shipped_helper(
     helper.is_file().then_some(helper)
 }
 
+async fn internal_http_request(
+    endpoint: SocketAddr,
+    method: &str,
+    path: &str,
+    token: &str,
+) -> io::Result<(u16, Vec<u8>)> {
+    let mut socket = TcpStream::connect(endpoint).await?;
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nX-Hexu-Handover-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    socket.write_all(req.as_bytes()).await?;
+    let mut raw = Vec::with_capacity(512);
+    socket.read_to_end(&mut raw).await?;
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP response"))?;
+    let status_line = std::str::from_utf8(&raw[..header_end])
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 status"))?
+        .lines()
+        .next()
+        .unwrap_or("");
+    let code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code"))?;
+    let body = raw[header_end + 4..].to_vec();
+    Ok((code, body))
+}
+
 pub struct PaseoBackend {
     child: Child,
     pid: Option<u32>,
+    home: PathBuf,
     runtime: TempDir,
+    handover_token: String,
     log: Option<Watcher>,
 }
 
@@ -171,8 +266,9 @@ impl PaseoBackend {
 impl Backend for PaseoBackend {
     type Config = Launch;
 
-    fn spawn(config: Launch, public: Option<SocketAddr>) -> io::Result<Self> {
+    fn spawn(config: Launch, public: Option<SocketAddr>, warm_standby: bool) -> io::Result<Self> {
         let runtime = tempfile::Builder::new().prefix("hexu-").tempdir()?;
+        let handover_token = handover::random_token();
         let log = Watcher::start(&config.home)
             .inspect_err(|e| eprintln!("hexu-server: backend crashes are not recorded: {e}"))
             .ok();
@@ -187,14 +283,22 @@ impl Backend for PaseoBackend {
             }
         }
         cmd.args(config.args)
-            .env("PASEO_HOME", config.home)
+            .env("PASEO_HOME", &config.home)
             .env_remove("PASEO_HOST")
             .env_remove("PASEO_DESKTOP_MANAGED")
             .env("HEXU_GATEWAY_PID", std::process::id().to_string())
-            .env("HEXU_SERVER_RELEASE_TAG", crate::RELEASE_TAG.unwrap_or_default())
+            .env(
+                "HEXU_SERVER_RELEASE_TAG",
+                crate::RELEASE_TAG.unwrap_or_default(),
+            )
+            .env("HEXU_HANDOVER_TOKEN", &handover_token)
+            .env_remove("HEXU_WARM_STANDBY")
             .env_remove("HEXU_GATEWAY_LISTEN")
             .env_remove("HEXU_GATEWAY_PORT_FILE")
             .kill_on_drop(true);
+        if warm_standby {
+            cmd.env("HEXU_WARM_STANDBY", "1");
+        }
         if let Some(listen) = config.listen {
             cmd.env("PASEO_LISTEN", listen);
         }
@@ -208,7 +312,9 @@ impl Backend for PaseoBackend {
         Ok(Self {
             pid: child.id(),
             child,
+            home: config.home,
             runtime,
+            handover_token,
             log,
         })
     }
@@ -234,6 +340,84 @@ impl Backend for PaseoBackend {
             return Err(io::Error::other("worker health check failed"));
         }
         Ok(())
+    }
+
+    fn handover_token(&self) -> &str {
+        &self.handover_token
+    }
+
+    async fn warm_status(endpoint: SocketAddr, token: &str) -> io::Result<WarmStatus> {
+        let (code, body) = internal_http_request(
+            endpoint,
+            "GET",
+            "/api/internal/warm-status",
+            token,
+        )
+        .await?;
+        if code == 404 {
+            // Backwards compatibility with older or mock backends without warm-status.
+            Self::health_check(endpoint).await?;
+            return Ok(WarmStatus {
+                ready: true,
+                fatal: false,
+                error: None,
+                plugins_ready: true,
+            });
+        }
+        let val: Value = serde_json::from_slice(&body)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let ready = val["ready"].as_bool().unwrap_or(false);
+        let fatal = code == 503 || val["fatal"].as_bool().unwrap_or(false);
+        let error = val["error"].as_str().map(String::from);
+        let plugins_ready = val["plugins"]["ready"].as_bool().unwrap_or(ready);
+        Ok(WarmStatus {
+            ready,
+            fatal,
+            error,
+            plugins_ready,
+        })
+    }
+
+    async fn activate(&self) -> io::Result<()> {
+        let Ok(endpoint) = self.endpoint() else {
+            return Ok(());
+        };
+        let (code, body) = internal_http_request(
+            endpoint,
+            "POST",
+            "/api/internal/warm-activate",
+            &self.handover_token,
+        )
+        .await?;
+        if code == 200 || code == 404 {
+            return Ok(());
+        }
+        let detail = String::from_utf8_lossy(&body);
+        Err(io::Error::other(format!(
+            "warm activation failed (HTTP {code}): {}",
+            detail.trim()
+        )))
+    }
+
+    async fn quiesce(&self) -> io::Result<()> {
+        let Ok(endpoint) = self.endpoint() else {
+            return Ok(());
+        };
+        let (code, body) = internal_http_request(
+            endpoint,
+            "POST",
+            "/api/internal/warm-quiesce",
+            &self.handover_token,
+        )
+        .await?;
+        if code == 200 || code == 404 {
+            return Ok(());
+        }
+        let detail = String::from_utf8_lossy(&body);
+        Err(io::Error::other(format!(
+            "warm quiesce failed (HTTP {code}): {}",
+            detail.trim()
+        )))
     }
 
     fn reload(&self) -> io::Result<()> {
@@ -262,6 +446,10 @@ impl Backend for PaseoBackend {
         if let Some(log) = &self.log {
             log.supervisor_ended(status, self.pid, was_ready);
         }
+    }
+
+    fn home(&self) -> &Path {
+        &self.home
     }
 }
 
